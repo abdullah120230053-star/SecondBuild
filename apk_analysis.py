@@ -97,6 +97,8 @@ def feature_report(workspace: Path):
         return default or options.get(key, "").strip("'\"")
 
     app_label, label_source = label(application.get(ANDROID + "label", "") if application is not None else "")
+    if app_label.startswith(("@", "?")):
+        app_label = ""
     manifest_source = relative(manifest_path)
     permissions = sorted({node.get(ANDROID + "name") for node in manifest
                           if node.tag.startswith("uses-permission") and node.get(ANDROID + "name")})
@@ -265,19 +267,24 @@ def report_sections(report):
         ]),
     ]
 
+    limits = []
     if report.get("split"):
-        sections.insert(0, ("Package coverage", [
-            ("Split APK", "The review covers this APK file. Other parts of the app may live in "
-             "separate APK files. Rebuilding requires a standalone APK.", report["manifest"]),
-        ]))
+        limits.append(("Split APK", "The review covers this APK file. Other parts of the app may "
+                       "live in separate APK files.", report["manifest"]))
+    if report.get("manifest_only"):
+        limits.append(("Partial APK decode", "Full recovery failed. The review uses the manifest "
+                       "and any code JADX could read. Build is unavailable.", report["manifest"]))
+    if limits:
+        sections.insert(0, ("Package coverage", limits))
     if "public_lookup" in report:
         sections.insert(3, ("Public app lookup", public_app.show_rows(report["public_lookup"])))
     return sections
 
 
-def write_reports(workspace: Path, *, online=False, log=None, split=False):
+def write_reports(workspace: Path, *, online=False, log=None, split=False, manifest_only=False):
     report = feature_report(workspace)
     report["split"] = split
+    report["manifest_only"] = manifest_only
     if online:
         if log:
             log("Looking up the package ID on Google Play…\n")

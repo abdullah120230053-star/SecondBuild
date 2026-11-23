@@ -6,6 +6,7 @@ import threading
 import tkinter as tk
 import webbrowser
 from pathlib import Path
+from sysconfig import get_platform
 from tkinter import filedialog, ttk
 from tkinter.scrolledtext import ScrolledText
 
@@ -27,7 +28,9 @@ class App(ttk.Frame):
         self.output = tk.StringVar(value=str(Path.home() / "SecondBuild Workspaces"))
         self.companions = tk.StringVar()
         self.symbol = tk.StringVar()
-        self.status = tk.StringVar(value="Ready")
+        status = ("Drag and drop unavailable. Use the file picker."
+                  if getattr(root, "drag_drop_unavailable", False) else "Ready")
+        self.status = tk.StringVar(value=status)
         self.online = tk.BooleanVar(value=True)
         self.public_search_url = ""
         self.workspace = None
@@ -466,7 +469,7 @@ class App(ttk.Frame):
                 self.show_report()
                 if data.kind == "apk":
                     self.status.set("APK feature review ready." if data.rebuildable else
-                                    "Split APK review ready. A standalone APK is needed to build.")
+                                    "Partial APK review ready. Building needs a fully decoded standalone APK.")
                 else:
                     self.status.set("Workspace ready.")
             else:
@@ -509,11 +512,29 @@ class App(ttk.Frame):
 
 
 def desktop_root():
+    root = tk.Tk()
     try:
         from tkinterdnd2 import TkinterDnD
     except ImportError:
-        return tk.Tk()
-    return TkinterDnD.Tk()
+        return root
+
+    # TkDnD on Windows uses this variable to choose its native DLL.
+    architecture = {"win-amd64": "AMD64", "win-arm64": "ARM64", "win32": "x86"}.get(get_platform())
+    key = "PROCESSOR_ARCHITECTURE"
+    original = os.environ.get(key)
+    if architecture:
+        os.environ[key] = architecture
+    try:
+        root.TkdndVersion = TkinterDnD.require(root)
+    except RuntimeError:
+        # The file picker is still available if the drag-and-drop DLL cannot load.
+        root.drag_drop_unavailable = True
+    finally:
+        if original is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = original
+    return root
 
 
 def main():

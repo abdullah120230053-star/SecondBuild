@@ -7,6 +7,7 @@ from pathlib import Path
 
 import apk_analysis
 import progress
+from setup_check import WORKFLOWS, check_setup
 from workbench import Workspace, WorkbenchError, build, inspect
 
 
@@ -108,7 +109,17 @@ def main():
     for operation in (inspect_parser, build_parser):
         operation.add_argument("--progress", type=Path, help="Send updates to a progress journal.")
     progress_commands(commands.add_parser("progress", help="Show and update a live run window."))
+    doctor = commands.add_parser("doctor", help="Find local tools and show missing setup.")
+    doctor.add_argument("--workflow", choices=WORKFLOWS,
+                        help="Exit nonzero if this workflow is missing a requirement.")
     options = parser.parse_args()
+
+    if options.command == "doctor":
+        result = check_setup()
+        print(json.dumps(result, indent=2))
+        if options.workflow:
+            return int(not result["workflows"][options.workflow]["paths_found"])
+        return 0
 
     try:
         result = (handle_progress(options) if options.command == "progress"

@@ -11,6 +11,7 @@ import tkinter as tk
 from types import SimpleNamespace
 from pathlib import Path
 from xml.etree import ElementTree
+from zipfile import ZipFile
 
 from app import App, desktop_root
 from workbench import configured_file, java, pe_kind, run, tool_directory
@@ -133,7 +134,6 @@ def android_input(root, platform, *, split=False):
     activity_class = source / Path(*PACKAGE.split(".")) / "MainActivity.class"
     execute([java("java"), "-cp", tools / "lib/d8.jar", "com.android.tools.r8.D8",
              "--lib", platform, "--min-api", "23", "--output", source, activity_class], source)
-    from zipfile import ZipFile
     with ZipFile(apk, "a") as archive:
         archive.write(source / "classes.dex", "classes.dex")
     return apk
@@ -196,6 +196,23 @@ def verify_android(app, root, platform, adb, serial):
         strings.write_text(edited, encoding="utf-8")
     assert artifact.is_file()
     assert build(app) != artifact
+    verify_partial_apk(app, source, root)
+
+
+def verify_partial_apk(app, source, root):
+    from apk_analysis import DATA
+
+    partial = root / "unreadable-resources.apk"
+    with ZipFile(source) as package, ZipFile(partial, "w") as damaged:
+        for entry in package.infolist():
+            data = package.read(entry)
+            damaged.writestr(entry, b"invalid resources" if entry.filename == "resources.arsc" else data)
+    workspace = inspect(app, partial, root)
+    report = json.loads((workspace.root / DATA).read_text(encoding="utf-8"))
+    assert report["manifest_only"] and report["package"] == PACKAGE
+    assert not workspace.rebuildable and app.build_button.instate(("disabled",))
+    assert "Partial APK decode" in app.review.get("1.0", "end")
+    print("Manifest-only fallback preserved the package review and disabled Build.", flush=True)
 
 
 def dotnet_input(root, framework):

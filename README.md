@@ -32,7 +32,7 @@ cd SecondBuild
 python -m pip install -r requirements.txt
 ```
 
-Configure the [toolchain for your input](#tool-setup), then double-click [SecondBuild.cmd](SecondBuild.cmd) or run `python app.py`. The file picker also works with Tkinter alone.
+Configure the [toolchain for your input](#tool-setup). Run `python secondbuild.py doctor` to check which tools SecondBuild can find, then double-click [SecondBuild.cmd](SecondBuild.cmd) or run `python app.py`. The file picker also works with Tkinter alone.
 
 Drop an APK on the application card to start. For an EXE or DLL, choose the file and click **Inspect app**. Use **Desktop options** for companion DLLs or REA. Workspaces default to `SecondBuild Workspaces` in your Windows profile. Use **Open workspace** to return to a previous review or build.
 
@@ -48,6 +48,7 @@ A store listing describes the published product. The APK report shows evidence f
 | --- | --- | --- |
 | **Standalone Android APK** | Review APK features. Read JADX output in `reference/` and edit resources, the manifest, or smali in `editable/`. | Repack with Apktool and sign a test APK. |
 | **Individual Android split APK** | Review the supplied split when it can be decoded. | A standalone APK is required. |
+| **APK with an incomplete decode** | Recover a partial review when Apktool can still read its manifest. The report labels the missing coverage. | A full decode of a standalone APK is required. |
 | **Windows .NET EXE or DLL** | Recover a C# project with ILSpyCmd. SecondBuild can locate the managed DLL next to a native .NET launcher and import companion assemblies. | Build with the .NET SDK. Install the targeting pack or resolve references if MSBuild reports them missing. |
 | **Native Windows PE** | Use REA for a PE report. With Ghidra configured, supply a function name or address for pseudocode. | Reference material only. |
 
@@ -108,7 +109,7 @@ python secondbuild.py inspect "C:\apps\Sample.exe" --output "C:\Workspaces" --co
 python secondbuild.py build "C:\Workspaces\the-created-workspace"
 ```
 
-The CLI writes JSON results to stdout and UTF-8 logs to stderr. APK inspection returns `feature_report` and `feature_data`. For live progress, run `python secondbuild.py progress start --title "Review app"` and pass `--progress "<journal>"` to `inspect` or `build`. Run `python secondbuild.py progress --help` for notes, completion, and reopening.
+The CLI writes JSON results to stdout and UTF-8 logs to stderr. Use `doctor --workflow apk-inspect` to check one workflow and get a nonzero exit code when a prerequisite is missing. Doctor checks paths and Python module availability. The sample checks verify tool execution. APK inspection returns `feature_report` and `feature_data`. For live progress, run `python secondbuild.py progress start --title "Review app"` and pass `--progress "<journal>"` to `inspect` or `build`. Run `python secondbuild.py progress --help` for notes, completion, and reopening.
 
 <details>
 <summary>Repeat the sample checks</summary>

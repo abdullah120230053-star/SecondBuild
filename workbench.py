@@ -299,9 +299,19 @@ def inspect_apk(workspace: Workspace, source: Path, log: Log, *, online=False) -
     jar = configured_file("ARB_APKTOOL_JAR", "apktool.jar")
     framework = workspace.root / "framework"
     framework.mkdir()
-    run([java("java"), "-jar", jar, "decode", "-p", framework,
-         "-o", workspace.editable, source], log, workspace.root)
-    manifest = ET.parse(workspace.editable / "AndroidManifest.xml").getroot()
+    decode = [java("java"), "-jar", jar, "decode", "-p", framework]
+    manifest_only = bool(run([*decode, "-o", workspace.editable, source], log,
+                             workspace.root, check=False))
+    if manifest_only:
+        if workspace.editable.exists():
+            workspace.editable.rename(workspace.root / "partial-decode")
+        log("Full APK decode failed. Trying to recover the manifest for a partial review.\n")
+        run([*decode, "--only-manifest", "-o", workspace.editable, source],
+            log, workspace.root)
+    try:
+        manifest = ET.parse(workspace.editable / "AndroidManifest.xml").getroot()
+    except ET.ParseError as exc:
+        raise WorkbenchError("The decoded Android manifest is not readable.") from exc
     android = "{http://schemas.android.com/apk/res/android}"
     application = manifest.find("application")
     split = bool(manifest.get("split") or manifest.find("uses-split") is not None or
@@ -312,11 +322,11 @@ def inspect_apk(workspace: Workspace, source: Path, log: Log, *, online=False) -
     code = run([*jadx, "-d", workspace.reference, source], log, workspace.root,
                check=False)
     if code:
-        log("JADX reported errors. Any reference files it recovered are available. "
-            "Apktool's editable folder is ready.\n")
+        log("JADX reported errors. Any reference files it recovered are available.\n")
     log("Analyzing declared screens, resources and code indicators…\n")
-    write_reports(workspace.root, online=online, log=log, split=split)
-    return not split
+    write_reports(workspace.root, online=online, log=log, split=split,
+                  manifest_only=manifest_only)
+    return not (split or manifest_only)
 
 
 def inspect_native(workspace: Workspace, source: Path, symbol: str, log: Log) -> None:
@@ -437,7 +447,8 @@ def build(workspace: Workspace, log: Log) -> Path:
     if workspace.kind == "native":
         raise WorkbenchError("Native inspection workspaces contain reference reports only.")
     if not workspace.rebuildable:
-        raise WorkbenchError("This workspace came from a split APK. Select a standalone APK to rebuild.")
+        raise WorkbenchError("This workspace contains a partial APK review. "
+                             "Building requires a fully decoded standalone APK.")
     if not workspace.editable.is_dir():
         raise WorkbenchError("The workspace's editable folder is missing.")
     builds = workspace.root / "builds"
