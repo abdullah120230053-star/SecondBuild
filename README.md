@@ -1,1 +1,124 @@
+<div align="center">
+
+<img src="assets/intro.gif" alt="SecondBuild. Drop an APK, review its features, then edit and rebuild." width="900">
+
 # SecondBuild
+
+**Find out what an app does before deciding what to change.**
+
+A Windows workbench for APK feature review, editable workspaces, and separate test builds.
+
+[Quick start](#quick-start) · [Supported inputs](#supported-inputs) · [Codex and Claude Code](#codex-and-claude-code) · [Tool setup](#tool-setup)
+
+</div>
+
+## From APK to test build
+
+![Animated demo of the SecondBuild desktop app opening an APK, showing its feature review, jumping to layout evidence, and building a signed test APK.](assets/apk-workflow.gif)
+
+1. **Drop an APK.** SecondBuild opens a local feature review with declared screens, permissions, deep links, UI resources, and possible features found in code. Each finding points to its evidence.
+2. **Review before editing.** Use **Jump to a section** to find layouts, menus, or navigation resources. **Open report** opens the Markdown copy. The same workspace also contains a JSON report.
+3. **Edit and rebuild.** Open **Editable files** in your editor. **Build** creates a fresh output folder, and **Tool output** shows the commands and diagnostics. APK test builds are aligned, signed with a per-workspace development key, and signature-verified.
+
+Use SecondBuild with applications you own or have permission to modify. Subscription and licensing behavior is preserved. The desktop app and CLI work without an AI account.
+
+## Quick start
+
+On Windows, install Python 3.10 or newer with Tkinter. Clone the repo and install drag-and-drop support.
+
+```powershell
+git clone https://github.com/abdullah120230053-star/SecondBuild.git
+cd SecondBuild
+python -m pip install -r requirements.txt
+```
+
+Configure the [toolchain for your input](#tool-setup), then double-click [SecondBuild.cmd](SecondBuild.cmd) or run `python app.py`. The file picker also works with Tkinter alone.
+
+Drop an APK on the application card to start. For an EXE or DLL, choose the file and click **Inspect app**. Use **Desktop options** for companion DLLs or REA. Workspaces default to `SecondBuild Workspaces` in your Windows profile. Use **Open workspace** to return to a previous review or build.
+
+### Public app lookup
+
+With **Google Play lookup** on, SecondBuild sends the exact package ID to Google Play and displays published metadata, feature topics, and publisher links. The APK and recovered files stay on your machine. Turn lookup off for an offline APK review. **Web search** opens a browser query for the package ID.
+
+A store listing describes the published product. The APK report shows evidence from the supplied file. Features can differ by release, region, and account tier. Cloud services and runtime-only behavior require separate verification.
+
+## Supported inputs
+
+| Input | Inspect | Build |
+| --- | --- | --- |
+| **Standalone Android APK** | Review APK features. Read JADX output in `reference/` and edit resources, the manifest, or smali in `editable/`. | Repack with Apktool and sign a test APK. |
+| **Individual Android split APK** | Review the supplied split when it can be decoded. | A standalone APK is required. |
+| **Windows .NET EXE or DLL** | Recover a C# project with ILSpyCmd. SecondBuild can locate the managed DLL next to a native .NET launcher and import companion assemblies. | Build with the .NET SDK. Install the targeting pack or resolve references if MSBuild reports them missing. |
+| **Native Windows PE** | Use REA for a PE report. With Ghidra configured, supply a function name or address for pseudocode. | Reference material only. |
+
+Some recovered projects need manual repairs. Bundled .NET single-file executables and NativeAOT apps are outside the rebuild workflow. A test APK can update an installation signed with the same key. Use a clean test device if the original package uses a different signer.
+
+## Codex and Claude Code
+
+Install the shared skill from PowerShell.
+
+```powershell
+.\Install-Skill.ps1
+```
+
+Start a new local session and use `$secondbuild` in Codex or `/secondbuild` in Claude Code. For an APK, the skill presents the feature review and waits for your editing instructions. It can also research the official listing and publisher documentation when web access is available.
+
+The **SecondBuild Progress** window shows the agent’s reported steps and live tool output. Open the report, workspace, or latest build directly. Use **Watch agent run…** to reopen a local journal after closing the window.
+
+<details>
+<summary>Skill installation options</summary>
+
+- `-Client Codex` or `-Client Claude` installs for one client.
+- `-Project C:\path\to\project` installs for a specific project.
+- `-Update` refreshes an existing SecondBuild skill from the same checkout.
+
+</details>
+
+## Tool setup
+
+Set paths in the environment or in a `tools.local.json` object beside `app.py`. Environment variables take precedence. The settings file holds machine-specific paths.
+
+| Workflow | Tools and path settings |
+| --- | --- |
+| **Android** | JDK 17 via `JAVA_HOME`. Use Android SDK Build Tools 36.0.0 via `ANDROID_HOME` for the SDK root or `ARB_ANDROID_BUILD_TOOLS` for the version folder. Set `ARB_APKTOOL_JAR` to [Apktool 3.0.3](https://github.com/iBotPeaches/Apktool/releases/tag/v3.0.3) and `ARB_JADX_JAR` to `lib/jadx-1.5.7-all.jar` from [JADX 1.5.7](https://github.com/skylot/jadx/releases/tag/v1.5.7). |
+| **.NET** | [.NET SDK 10.0.404](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) and [ILSpyCmd 11.2.0.10050](https://www.nuget.org/packages/ilspycmd/11.2.0.10050) were tested. Install with `dotnet tool install --global ilspycmd --version 11.2.0.10050`. Set `ARB_DOTNET` or `ARB_ILSPYCMD` for non-default paths. ILSpyCmd accepts its executable or .NET tool shim. |
+| **Native, optional** | REA 6.7.0 and Node 24.14.1 were tested for PE reports. Install with `npm install --prefix C:\tools\secondbuild-rea rea-agents@6.7.0` and set `ARB_REA_CLI` to `node_modules\rea-agents\scripts\rea.mjs` within that prefix. See the [REA Windows Ghidra setup](https://github.com/skywalklab/reverse-engineer-anything/blob/main/docs/providers/windows-ghidra-p0.md) for optional pseudocode. |
+
+<details>
+<summary>Example local Android configuration</summary>
+
+Use absolute paths on your machine. The settings file is ignored by Git.
+
+```json
+{
+  "JAVA_HOME": "C:/tools/jdk-17",
+  "ANDROID_HOME": "C:/Android/Sdk",
+  "ARB_APKTOOL_JAR": "C:/tools/apktool_3.0.3.jar",
+  "ARB_JADX_JAR": "C:/tools/jadx/lib/jadx-1.5.7-all.jar"
+}
+```
+
+</details>
+
+## Command line
+
+```powershell
+python secondbuild.py inspect "C:\apps\sample.apk" --output "C:\Workspaces" --public-lookup
+python secondbuild.py inspect "C:\apps\Sample.exe" --output "C:\Workspaces" --companions "C:\apps\lib"
+python secondbuild.py build "C:\Workspaces\the-created-workspace"
+```
+
+The CLI writes JSON results to stdout and UTF-8 logs to stderr. APK inspection returns `feature_report` and `feature_data`. For live progress, run `python secondbuild.py progress start --title "Review app"` and pass `--progress "<journal>"` to `inspect` or `build`. Run `python secondbuild.py progress --help` for notes, completion, and reopening.
+
+<details>
+<summary>Repeat the sample checks</summary>
+
+```powershell
+python verify.py android --android-jar "C:\Android\Sdk\platforms\android-36\android.jar" --adb "C:\Android\Sdk\platform-tools\adb.exe" --serial emulator-5554
+python verify.py dotnet
+python verify.py native
+```
+
+Start the Android emulator before running the Android check. The sample checks have verified the APK review before editing, APK signing and the changed label on API 36, a C# edit that changes the sample’s output from 22 to 42, and an REA PE resources report. The rebuild checks also confirm a failed attempt shows diagnostics and leaves earlier outputs intact.
+
+</details>
