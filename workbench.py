@@ -199,9 +199,9 @@ class Workspace:
     def load(cls, root: Path) -> Workspace:
         info = json.loads((root / "workspace.json").read_text(encoding="utf-8"))
         kind, project = info["kind"], info.get("project", "")
-        if kind not in {"apk", "managed", "native"} or Path(project).name != project:
+        if kind not in {"apk", "managed", "native", "project"} or Path(project).name != project:
             raise WorkbenchError("Invalid workspace metadata.")
-        return cls(root.resolve(), kind, project, info.get("rebuildable", kind != "native"))
+        return cls(root.resolve(), kind, project, info.get("rebuildable", kind not in {"native", "project"}))
 
 
 def managed_input(source: Path, companions: Path | None, kind: str) -> Path | None:
@@ -446,6 +446,9 @@ def build(workspace: Workspace, log: Log) -> Path:
     workspace = Workspace.load(workspace.root)
     if workspace.kind == "native":
         raise WorkbenchError("Native inspection workspaces contain reference reports only.")
+    if workspace.kind == "project":
+        raise WorkbenchError("This is a project workspace. Building it needs a linked "
+                             "Gradle or web source, which arrives with the build paths phase.")
     if not workspace.rebuildable:
         raise WorkbenchError("This workspace contains a partial APK review. "
                              "Building requires a fully decoded standalone APK.")
