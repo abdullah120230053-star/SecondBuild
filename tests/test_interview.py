@@ -77,6 +77,23 @@ class FixedTopicsAndAnswers(Base):
         interview.record_answer(another, "rules", "Skip")
         self.assertEqual(memory.list_preferences(another), [])
 
+    def test_pref_topics_and_screens_topic_persist_to_memory(self):
+        interview.record_answer(self.workspace, "look", "High-contrast dark toolbar with spacious canvas")
+        interview.record_answer(self.workspace, "feel", "Zero-latency stroke feedback")
+        interview.record_answer(self.workspace, "branding", "Use StarrNote branding")
+        interview.record_answer(self.workspace, "look", "none")
+
+        prefs = [p["rule"] for p in memory.list_preferences(self.workspace)]
+        self.assertEqual(prefs, [
+            "High-contrast dark toolbar with spacious canvas",
+            "Zero-latency stroke feedback",
+            "Use StarrNote branding",
+        ])
+
+        interview.record_answer(self.workspace, "screens", "Library, Notes Editor -> Export")
+        screen_names = [s["name"] for s in memory.list_screens(self.workspace)]
+        self.assertEqual(screen_names, ["Library", "Notes Editor", "Export"])
+
 
 class DynamicGapQuestions(Base):
     def test_dynamic_gaps_and_screen_question_resolution_by_index(self):
@@ -137,6 +154,35 @@ class DynamicGapQuestions(Base):
         self.assertEqual(screens["Notes"]["answered"][0]["answer"], "Keep minimal toolbar")
         remaining = [q["id"] for q in interview.questions(self.workspace)]
         self.assertFalse(any(qid.startswith("screen_question:") for qid in remaining))
+
+    def test_discovery_json_gaps_emit_confirm_package_and_crawl_gate_questions(self):
+        disc_path = self.workspace / memory.PROJECT / "discovery.json"
+        disc_path.write_text(
+            json.dumps({
+                "search_results": [
+                    {"title": "App One", "package": "com.example.one"},
+                    {"title": "App Two", "package": "com.example.two"},
+                ],
+                "crawl": {
+                    "url": "https://example.com/",
+                    "gate": {"url": "https://example.com/login", "reason": "Login wall detected"},
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        qs = {q["id"]: q for q in interview.questions(self.workspace)}
+        self.assertIn("confirm_package", qs)
+        self.assertTrue(any("com.example.one" in opt for opt in qs["confirm_package"]["options"]))
+        self.assertTrue(any("com.example.two" in opt for opt in qs["confirm_package"]["options"]))
+        self.assertIn("crawl_gate", qs)
+        self.assertIn("Login wall detected", qs["crawl_gate"]["question"])
+
+        interview.record_answer(self.workspace, "confirm_package", "com.example.one")
+        interview.record_answer(self.workspace, "crawl_gate", "Attach manual screenshots")
+        remaining_ids = [q["id"] for q in interview.questions(self.workspace)]
+        self.assertNotIn("confirm_package", remaining_ids)
+        self.assertNotIn("crawl_gate", remaining_ids)
 
 
 class FullViewAndApproval(Base):
@@ -205,6 +251,57 @@ class FullViewAndApproval(Base):
         self.assertIn("APPROVED", approved_text)
         self.assertNotIn("PENDING APPROVAL", approved_text)
         self.assertIn("Ready for riskiest prototype", approved_text)
+
+    def test_write_full_view_renders_current_refs_and_dedicated_sections(self):
+        target_shot = self.root / "notes_target.png"
+        current_shot = self.root / "notes_current.png"
+        target_shot.write_bytes(b"PNG")
+        current_shot.write_bytes(b"PNG")
+
+        memory.upsert_screen(self.workspace, "Notes")
+        memory.add_reference(self.workspace, target_shot, "Notes", "target", device="tablet", orientation="landscape")
+        memory.add_reference(self.workspace, current_shot, "Notes", "current", device="tablet", orientation="landscape")
+
+        (self.workspace / memory.PROJECT / "discovery.json").write_text(
+            json.dumps({
+                "features": [
+                    {"name": "Offline notes", "status": "missing"},
+                    {"name": "Fax", "status": "won't do"},
+                ],
+            }),
+            encoding="utf-8",
+        )
+        scenarios_dir = self.workspace / memory.PROJECT / "scenarios"
+        scenarios_dir.mkdir(parents=True, exist_ok=True)
+        (scenarios_dir / "stylus-stroke.json").write_text(
+            json.dumps({"name": "Stylus Stroke Test", "screen": "Notes", "steps": []}),
+            encoding="utf-8",
+        )
+        (scenarios_dir / "settings.json").write_text(
+            json.dumps({"name": "Settings Toggle", "screen": "Settings", "steps": []}),
+            encoding="utf-8",
+        )
+
+        interview.record_answer(self.workspace, "purpose", "Core tablet note editor first")
+        interview.record_answer(self.workspace, "device", "Pixel Tablet landscape")
+        interview.record_answer(self.workspace, "risk", "Low-latency stylus stroke rendering")
+        interview.record_answer(self.workspace, "done", "Zero crashes and matched target parity")
+
+        md_path = interview.write_full_view(self.workspace)
+        text = md_path.read_text(encoding="utf-8")
+
+        self.assertIn("references/notes-target.png", text)
+        self.assertIn("references/notes-current.png", text)
+        self.assertIn("## Feature Scope (Must / Nice / Won't Do)", text)
+        self.assertIn("Offline notes", text)
+        self.assertIn("Fax", text)
+        self.assertIn("## Riskiest Interaction & Replay Scenario", text)
+        self.assertIn("[scenarios/stylus-stroke.json](scenarios/stylus-stroke.json)", text)
+        self.assertNotIn("scenarios/settings.json", text)
+        self.assertIn("## Target Devices & Performance Targets", text)
+        self.assertIn("Pixel Tablet landscape", text)
+        self.assertIn("## Definition of Done", text)
+        self.assertIn("Zero crashes and matched target parity", text)
 
     def test_is_approved_requires_boolean_true(self):
         approved_file = self.workspace / memory.PROJECT / interview.FULL_VIEW_APPROVED

@@ -93,7 +93,10 @@ _EXTRACT_JS = """() => {
             color: cs.color,
             backgroundColor: cs.backgroundColor,
             borderRadius: cs.borderRadius,
-            padding: cs.padding
+            padding: cs.padding,
+            margin: cs.margin,
+            gap: cs.gap,
+            boxShadow: cs.boxShadow
         };
     };
 
@@ -144,6 +147,18 @@ def _require_playwright():
     except ImportError as exc:
         raise WorkbenchError(PLAYWRIGHT_MISSING_MSG) from exc
     return sync_playwright
+
+
+def _launch_browser(pw: Any):
+    """Launch headless Chromium and wrap launch errors (e.g. missing browser) as WorkbenchError."""
+    try:
+        return pw.chromium.launch(headless=True)
+    except WorkbenchError:
+        raise
+    except Exception as exc:
+        raise WorkbenchError(
+            f"Could not launch Chromium via Playwright: {exc}. {PLAYWRIGHT_MISSING_MSG}"
+        ) from exc
 
 
 def _infer_framework(package_data: dict[str, Any], scripts: dict[str, str]) -> tuple[str, list[str]]:
@@ -389,7 +404,7 @@ def crawl(url: str, out: Path, max_pages: int = 25) -> dict[str, Any]:
     gate_hit: dict[str, str] | None = None
 
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=True)
+        browser = _launch_browser(pw)
         try:
             context = browser.new_context(viewport={"width": VIEWPORTS["desktop"][0],
                                                     "height": VIEWPORTS["desktop"][1]})
@@ -400,7 +415,7 @@ def crawl(url: str, out: Path, max_pages: int = 25) -> dict[str, Any]:
                     continue
                 visited.add(current)
 
-                if not robots.can_fetch("*", current):
+                if not robots.can_fetch(USER_AGENT, current):
                     skipped_robots.append(current)
                     continue
 
@@ -414,7 +429,7 @@ def crawl(url: str, out: Path, max_pages: int = 25) -> dict[str, Any]:
                     break
 
                 slug = _page_slug(page.url, len(pages) + 1)
-                extracted = page.evaluate(_EXTRACT_JS)
+                extracted = page.evaluate(_EXTRACT_JS) or {}
                 screenshots: dict[str, str] = {}
                 for device, (width, height) in VIEWPORTS.items():
                     page.set_viewport_size({"width": width, "height": height})
@@ -422,6 +437,8 @@ def crawl(url: str, out: Path, max_pages: int = 25) -> dict[str, Any]:
                     page.screenshot(path=str(shot_path), full_page=True)
                     screenshots[device] = str(shot_path)
 
+                raw_links = extracted.get("links")
+                page_links = [str(link) for link in raw_links] if isinstance(raw_links, list) else []
                 pages.append({
                     "url": page.url,
                     "status": status,
@@ -430,9 +447,10 @@ def crawl(url: str, out: Path, max_pages: int = 25) -> dict[str, Any]:
                     "dom_outline": extracted.get("outline", {}),
                     "design_tokens": extracted.get("tokens", {}),
                     "performance": extracted.get("timing", {}),
+                    "links": page_links,
                 })
 
-                for raw_link in extracted.get("links", []):
+                for raw_link in page_links:
                     resolved = urljoin(page.url, raw_link)
                     link_parts = urlsplit(resolved)
                     if link_parts.scheme.lower() not in ("http", "https"):
@@ -515,7 +533,7 @@ def replay_web(url: str, scenario: dict[str, Any], out: Path, log: Log | None = 
     step_results: list[dict[str, Any]] = []
 
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=True)
+        browser = _launch_browser(pw)
         try:
             context = browser.new_context(viewport={"width": width, "height": height})
             page = context.new_page()

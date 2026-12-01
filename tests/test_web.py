@@ -222,7 +222,81 @@ class PlaywrightMissingAndMocked(unittest.TestCase):
             for vp in ((1440, 900), (834, 1112), (390, 844)):
                 self.assertIn(vp, viewports_seen)
             self.assertEqual(len(saved_shots), 3)
-            self.assertTrue((out / "crawl.json").is_file())
+            crawl_json = json.loads((out / "crawl.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                crawl_json["pages"][0]["links"],
+                [base_url + "private", "https://external.example.com/offsite", base_url + "login"],
+            )
+
+    def test_extract_js_collects_box_shadow_margin_gap_and_crawl_uses_user_agent_robots(self):
+        for prop in ("boxShadow", "margin", "gap"):
+            self.assertIn(prop, web._EXTRACT_JS)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            site = root / "site"
+            site.mkdir()
+            (site / "robots.txt").write_text(
+                "User-agent: SecondBuild\nDisallow: /agent-blocked\n\nUser-agent: *\nAllow: /\n",
+                encoding="utf-8",
+            )
+            (site / "index.html").write_text("<h1>Home</h1>", encoding="utf-8")
+            out = root / "out"
+
+            with web.serve_static(site) as (base_url, _server):
+                class FakePage:
+                    def __init__(self):
+                        self.url = base_url
+
+                    def set_viewport_size(self, size):
+                        pass
+
+                    def goto(self, target, **kwargs):
+                        self.url = target
+                        return SimpleNamespace(status=200)
+
+                    def evaluate(self, script):
+                        if "hasCaptchaEl" in script:
+                            return {"captcha": False, "login": False, "title": "Home"}
+                        return {
+                            "title": "Home",
+                            "outline": {"headings": [], "landmarks": [], "controls": []},
+                            "tokens": {"body": {"margin": "0px", "gap": "8px", "boxShadow": "none"}},
+                            "timing": {"domContentLoadedMs": 5.0},
+                            "links": [base_url + "agent-blocked"],
+                        }
+
+                    def screenshot(self, path, **kwargs):
+                        Path(path).write_bytes(b"PNG")
+
+                fake_sync_api = _fake_sync_api(FakePage)
+                with patch.dict(sys.modules, {"playwright": SimpleNamespace(), "playwright.sync_api": fake_sync_api}):
+                    report = web.crawl(base_url, out, max_pages=5)
+
+            self.assertEqual(report["skipped_robots"], [base_url + "agent-blocked"])
+
+    def test_crawl_and_replay_convert_browser_launch_errors_to_workbench_error(self):
+        class BrokenPW:
+            def __enter__(self):
+                def fail_launch(**kwargs):
+                    raise RuntimeError("Executable doesn't exist at chromium")
+
+                return SimpleNamespace(chromium=SimpleNamespace(launch=fail_launch))
+
+            def __exit__(self, *args):
+                return False
+
+        broken_api = SimpleNamespace(sync_playwright=lambda: BrokenPW())
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary)
+            with patch.dict(sys.modules, {"playwright": SimpleNamespace(), "playwright.sync_api": broken_api}):
+                with self.assertRaises(WorkbenchError) as crawl_err:
+                    web.crawl("http://127.0.0.1:8000/", out)
+                self.assertIn("Chromium", str(crawl_err.exception))
+
+                with self.assertRaises(WorkbenchError) as replay_err:
+                    web.replay_web("http://127.0.0.1:8000/", {"steps": []}, out)
+                self.assertIn("Chromium", str(replay_err.exception))
 
     def test_replay_web_executes_steps_and_reports_assertions(self):
         with tempfile.TemporaryDirectory() as temporary:

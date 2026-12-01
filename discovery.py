@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
@@ -14,10 +15,12 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+import devices
 import emulators
 import project_memory as memory
 import public_app
 import web
+import workbench
 from workbench import Log, WorkbenchError, run
 
 try:
@@ -50,12 +53,160 @@ _EXTENDS_SCREEN = re.compile(
 )
 _README_NAMES = ("readme.md", "readme.txt", "readme")
 _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+_VIDEO_SUFFIXES = {".mp4", ".webm", ".mov", ".mkv", ".avi"}
+_PROJECT_NOISE_DIRS = SKIP_WALK_DIRS | {"build", "dist", "out", ".next"}
+_GRADLE_MARKERS = (
+    ("settings.gradle",),
+    ("settings.gradle.kts",),
+    ("app", "build.gradle"),
+    ("app", "build.gradle.kts"),
+)
 MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024
 
 
 def _default_apk_roots() -> list[Path]:
     home = os.environ.get("USERPROFILE") or str(Path.home())
     return [Path(r"D:\Skills"), Path(home) / "Downloads"]
+
+
+def _is_project_dir(folder: Path) -> bool:
+    return (
+        any(folder.joinpath(*marker).is_file() for marker in _GRADLE_MARKERS)
+        or (folder / "package.json").is_file()
+        or (folder / "index.html").is_file()
+    )
+
+
+def _rank_name_matches(matches: list[Path], needle: str) -> list[Path]:
+    def sort_key(path: Path) -> tuple[int, str, str]:
+        stem = path.stem.casefold()
+        name_cf = path.name.casefold()
+        if stem == needle or name_cf == needle:
+            rank = 0
+        elif stem.startswith(needle) or name_cf.startswith(needle):
+            rank = 1
+        else:
+            rank = 2
+        return (rank, name_cf, str(path).casefold())
+
+    return sorted(matches, key=sort_key)
+
+
+def find_local_projects(name: str, roots: list[Path] | None = None) -> list[Path]:
+    """Search top 2 directory levels under roots for Gradle or web project folders matching name."""
+    needle = memory.clean(name).casefold()
+    if not needle:
+        return []
+
+    search_roots = _default_apk_roots() if roots is None else [Path(r) for r in roots]
+    seen: set[Path] = set()
+    matches: list[Path] = []
+
+    def consider(candidate: Path) -> bool:
+        if not candidate.is_dir() or candidate.name in _PROJECT_NOISE_DIRS:
+            return False
+        is_proj = _is_project_dir(candidate)
+        if is_proj and needle in candidate.name.casefold():
+            resolved = candidate.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                matches.append(resolved)
+        return is_proj
+
+    for root in search_roots:
+        if not root.is_dir():
+            continue
+        try:
+            level1_entries = sorted(root.iterdir(), key=lambda p: p.name.casefold())
+        except OSError:
+            continue
+        for lvl1 in level1_entries:
+            if not lvl1.is_dir() or lvl1.name in _PROJECT_NOISE_DIRS:
+                continue
+            lvl1_is_proj = consider(lvl1)
+            if lvl1_is_proj:
+                continue
+            try:
+                level2_entries = sorted(lvl1.iterdir(), key=lambda p: p.name.casefold())
+            except OSError:
+                continue
+            for lvl2 in level2_entries:
+                consider(lvl2)
+
+    return _rank_name_matches(matches, needle)
+
+
+def extract_keyframes(video_path: Path, out_dir: Path, *, max_frames: int = 8) -> list[Path]:
+    """Extract up to max_frames keyframes from video_path using ffmpeg, or [] if missing/failed."""
+    video = Path(video_path)
+    if not video.is_file() or max_frames <= 0:
+        return []
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return []
+
+    target_dir = Path(out_dir).resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        ffmpeg,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        str(video),
+        "-vf",
+        "select='eq(pict_type,I)'",
+        "-vsync",
+        "vfr",
+        "-frames:v",
+        str(int(max_frames)),
+        str(target_dir / "frame-%03d.png"),
+    ]
+    try:
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            creationflags=emulators.NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if result.returncode != 0:
+        return []
+    frames = sorted(
+        (path.resolve() for path in target_dir.glob("*.png") if path.is_file()),
+        key=lambda p: p.name.casefold(),
+    )
+    return frames[: int(max_frames)]
+
+
+def extract_reference_keyframes(workspace: Path) -> dict[str, list[str]]:
+    """Extract keyframes for any video references in project/references/ into keyframes/<ref_id>/."""
+    ws = Path(workspace).resolve()
+    folder = memory.project_dir(ws).resolve()
+    keyframes: dict[str, list[str]] = {}
+    for ref in memory.list_references(ws):
+        ref_id = str(ref.get("id") or "").strip()
+        rel_file = str(ref.get("file") or "").strip()
+        if not ref_id or not rel_file:
+            continue
+        video_path = folder / rel_file
+        if video_path.suffix.lower() not in _VIDEO_SUFFIXES or not video_path.is_file():
+            continue
+        out_dir = folder / memory.REFERENCES / "keyframes" / ref_id
+        existing = (
+            sorted((p.resolve() for p in out_dir.glob("*.png") if p.is_file()), key=lambda p: p.name.casefold())
+            if out_dir.is_dir()
+            else []
+        )
+        frames = existing if existing else extract_keyframes(video_path, out_dir)
+        if frames:
+            keyframes[ref_id] = [frame.relative_to(folder).as_posix() for frame in frames]
+    return keyframes
 
 
 def find_local_apks(name: str, roots: list[Path] | None = None) -> list[Path]:
@@ -375,6 +526,15 @@ def _inspect_local_source_dir(
     return gradle_info, web_info
 
 
+def _status_gaps(status: dict[str, Any]) -> list[str]:
+    gaps: list[str] = []
+    for screen_name in status.get("screens_without_target_reference", []):
+        gaps.append(f"Screen '{screen_name}' has no target reference screenshot.")
+    for item in status.get("open_questions", []):
+        gaps.append(f"Open question on {item['screen']}: {item['question']}")
+    return gaps
+
+
 def _auto_findings(workspace: Path) -> dict[str, Any]:
     status = memory.project_status(workspace)
     refs = memory.list_references(workspace)
@@ -391,10 +551,7 @@ def _auto_findings(workspace: Path) -> dict[str, Any]:
 
     if not any(ref.get("role") == "target" for ref in refs):
         gaps.append("No target reference screenshots stored yet.")
-    for screen_name in status.get("screens_without_target_reference", []):
-        gaps.append(f"Screen '{screen_name}' has no target reference screenshot.")
-    for item in status.get("open_questions", []):
-        gaps.append(f"Open question on {item['screen']}: {item['question']}")
+    gaps.extend(_status_gaps(status))
 
     return {
         "name": status["name"],
@@ -414,6 +571,112 @@ def _md_link(label: str, target: str) -> str:
     return f"[{label}]({safe_target})"
 
 
+def _collect_keyframes(workspace: Path, folder: Path, explicit: Any) -> dict[str, list[str]]:
+    keyframes: dict[str, list[str]] = {}
+    if isinstance(explicit, dict):
+        for ref_id, paths in explicit.items():
+            if isinstance(paths, list):
+                cleaned = [str(p) for p in paths if str(p).strip()]
+                if cleaned:
+                    keyframes[str(ref_id)] = list(dict.fromkeys(cleaned))
+
+    for ref_id, rel_paths in extract_reference_keyframes(workspace).items():
+        bucket = keyframes.setdefault(ref_id, [])
+        for rel in rel_paths:
+            if rel not in bucket:
+                bucket.append(rel)
+
+    keyframes_root = folder / memory.REFERENCES / "keyframes"
+    if keyframes_root.is_dir():
+        for subdir in sorted(keyframes_root.iterdir(), key=lambda p: p.name.casefold()):
+            if not subdir.is_dir():
+                continue
+            for frame in sorted(subdir.glob("*.png"), key=lambda p: p.name.casefold()):
+                if frame.is_file():
+                    rel = frame.resolve().relative_to(folder.resolve()).as_posix()
+                    bucket = keyframes.setdefault(subdir.name, [])
+                    if rel not in bucket:
+                        bucket.append(rel)
+    return keyframes
+
+
+def _format_crawl_tokens(tokens: Any) -> str:
+    if not isinstance(tokens, dict):
+        return ""
+    parts: list[str] = []
+    for key in ("body", "h1", "h2", "button", "link"):
+        style = tokens.get(key)
+        if not isinstance(style, dict) or not style:
+            continue
+        attrs = [
+            f"{prop}={style[prop]}"
+            for prop in ("fontFamily", "fontSize", "color", "backgroundColor", "borderRadius", "padding", "margin", "gap", "boxShadow")
+            if style.get(prop) not in (None, "", "none")
+        ]
+        if attrs:
+            parts.append(f"{key}({', '.join(attrs[:5])})")
+    custom_props = tokens.get("customProperties")
+    if isinstance(custom_props, dict) and custom_props:
+        sample = ", ".join(f"{k}={v}" for k, v in list(custom_props.items())[:4])
+        parts.append(f"vars({sample})")
+    return "; ".join(parts)
+
+
+def _format_crawl_timings(timing: Any) -> str:
+    if not isinstance(timing, dict):
+        return ""
+    parts: list[str] = []
+    for key in ("ttfbMs", "domContentLoadedMs", "loadMs", "durationMs"):
+        if timing.get(key) is not None:
+            parts.append(f"{key}={timing[key]}ms")
+    paints = timing.get("paints")
+    if isinstance(paints, dict):
+        for name, val in paints.items():
+            parts.append(f"{name}={val}ms")
+    if timing.get("transferSize") is not None:
+        parts.append(f"transferSize={timing['transferSize']}")
+    return ", ".join(parts)
+
+
+def _format_crawl_lines(crawl_info: dict[str, Any]) -> list[str]:
+    lines = ["", "## Website Crawl", ""]
+    if crawl_info.get("url"):
+        lines.append(f"- **Entry URL:** `{crawl_info['url']}`")
+    pages = crawl_info.get("pages") if isinstance(crawl_info.get("pages"), list) else []
+    viewports = list(dict.fromkeys(
+        vp
+        for page_item in pages
+        if isinstance(page_item, dict)
+        for vp in (page_item.get("screenshots") or {}).keys()
+    ))
+    if viewports:
+        lines.append("- **Viewports:** " + ", ".join(f"`{vp}`" for vp in viewports))
+    skipped = crawl_info.get("skipped_robots") or []
+    skipped_detail = f" ({', '.join(f'`{u}`' for u in skipped)})" if skipped else ""
+    lines.append(f"- **Skipped by robots.txt (`skipped_robots`):** {len(skipped)}{skipped_detail}")
+    gate = crawl_info.get("gate")
+    if isinstance(gate, dict):
+        lines.append(f"- **Gate stopped crawl:** {gate.get('reason', 'blocked')} (`{gate.get('url', '')}`)")
+    lines.append(f"- **Pages captured:** {len(pages)}")
+    for page_item in pages:
+        if not isinstance(page_item, dict):
+            continue
+        page_url = str(page_item.get("url") or "")
+        page_title = str(page_item.get("title") or page_url or "Page")
+        status_code = page_item.get("status")
+        status_str = f"HTTP {status_code}" if status_code is not None else "status unknown"
+        shots = page_item.get("screenshots") if isinstance(page_item.get("screenshots"), dict) else {}
+        vp_str = ", ".join(shots.keys()) if shots else "none"
+        lines.append(f"- **Page:** {page_title} (`{page_url}`, {status_str}, viewports: {vp_str})")
+        timings_str = _format_crawl_timings(page_item.get("performance"))
+        if timings_str:
+            lines.append(f"  - **Timings:** {timings_str}")
+        tokens_str = _format_crawl_tokens(page_item.get("design_tokens"))
+        if tokens_str:
+            lines.append(f"  - **Design tokens:** {tokens_str}")
+    return lines
+
+
 def write_discovery(workspace: Path, findings: dict[str, Any] | None = None) -> Path:
     """Write project/discovery.json and project/discovery.md with evidence links and Gap List."""
     ws = Path(workspace).resolve()
@@ -429,12 +692,30 @@ def write_discovery(workspace: Path, findings: dict[str, Any] | None = None) -> 
     gradle_info = base.get("gradle")
     web_info = base.get("web")
     local_apks = [str(p) for p in (base.get("local_apks") or [])]
+    local_projects = [str(p) for p in (base.get("local_projects") or [])]
     public_info = base.get("public_app")
     search_results = list(base.get("search_results") or [])
     crawl_info = base.get("crawl")
+    if crawl_info is None:
+        crawl_file = folder / "crawl" / "crawl.json"
+        if crawl_file.is_file():
+            try:
+                loaded_crawl = json.loads(crawl_file.read_text(encoding="utf-8"))
+                if isinstance(loaded_crawl, dict):
+                    crawl_info = loaded_crawl
+            except (OSError, ValueError):
+                pass
+    features = list(base.get("features") or [])
+    if not features and isinstance(public_info, dict) and public_info.get("advertised_indicators"):
+        features = [
+            {"name": item, "status": "missing"}
+            for item in public_info["advertised_indicators"]
+            if str(item).strip()
+        ]
     stored_refs = list(base.get("references") if base.get("references") is not None else refs)
+    keyframes = _collect_keyframes(ws, folder, base.get("keyframes"))
     evidence = list(base.get("evidence") or [])
-    gaps = _dedupe([str(g) for g in (base.get("gaps") or [])])
+    gaps = _dedupe([str(g) for g in (base.get("gaps") or [])] + _status_gaps(status))
 
     for ref in stored_refs:
         if isinstance(ref, dict) and ref.get("file"):
@@ -442,6 +723,13 @@ def write_discovery(workspace: Path, findings: dict[str, Any] | None = None) -> 
                 "label": f"Reference ({ref.get('screen', 'Screen')} · {ref.get('role', 'target')})",
                 "detail": ref.get("note") or "",
                 "link": str(ref["file"]),
+            })
+    for ref_id, frame_paths in keyframes.items():
+        for frame_rel in frame_paths:
+            evidence.append({
+                "label": f"Reference keyframe ({ref_id} · {Path(frame_rel).name})",
+                "detail": "Extracted video keyframe",
+                "link": str(frame_rel),
             })
 
     # Deduplicate evidence rows by (label, link).
@@ -467,11 +755,14 @@ def write_discovery(workspace: Path, findings: dict[str, Any] | None = None) -> 
         "source": source_str,
         "gradle": gradle_info,
         "web": web_info,
+        "local_projects": local_projects,
         "local_apks": local_apks,
         "public_app": public_info,
+        "features": features,
         "search_results": search_results,
         "crawl": crawl_info,
         "references": stored_refs,
+        "keyframes": keyframes,
         "evidence": deduped_evidence,
         "gaps": gaps,
     }
@@ -512,6 +803,12 @@ def write_discovery(workspace: Path, findings: dict[str, Any] | None = None) -> 
         if web_info.get("scripts"):
             lines.append("- **Scripts:** " + ", ".join(f"`{k}`" for k in web_info["scripts"]))
 
+    if local_projects:
+        lines.extend(["", "## Local Projects", ""])
+        for proj_path in local_projects:
+            p = Path(proj_path)
+            lines.append(f"- {_md_link(p.name, p.as_uri())} (`{proj_path}`)")
+
     if local_apks:
         lines.extend(["", "## Local APKs", ""])
         for apk_path in local_apks:
@@ -527,6 +824,23 @@ def write_discovery(workspace: Path, findings: dict[str, Any] | None = None) -> 
             )
             if public_info.get("publisher"):
                 lines.append(f"- **Publisher:** {public_info['publisher']}")
+            if public_info.get("category"):
+                lines.append(f"- **Category:** {public_info['category']}")
+            if public_info.get("content_rating"):
+                lines.append(f"- **Content rating:** {public_info['content_rating']}")
+            if public_info.get("rating") is not None:
+                rating_text = f"{public_info['rating']}"
+                if public_info.get("rating_count") is not None:
+                    rating_text += f" ({public_info['rating_count']} ratings)"
+                lines.append(f"- **Rating:** {rating_text}")
+            if public_info.get("publisher_url"):
+                lines.append(
+                    f"- **Publisher URL:** {_md_link(str(public_info['publisher_url']), str(public_info['publisher_url']))}"
+                )
+            if public_info.get("privacy_url"):
+                lines.append(
+                    f"- **Privacy URL:** {_md_link(str(public_info['privacy_url']), str(public_info['privacy_url']))}"
+                )
             if public_info.get("advertised_indicators"):
                 lines.append("- **Topics:** " + ", ".join(public_info["advertised_indicators"]))
         else:
@@ -545,6 +859,15 @@ def write_discovery(workspace: Path, findings: dict[str, Any] | None = None) -> 
                     parts.append(_md_link("Play Store", str(item["url"])))
                 suffix = f" ({' · '.join(parts)})" if parts else ""
                 lines.append(f"- **{title}**{suffix}")
+
+    if isinstance(crawl_info, dict):
+        lines.extend(_format_crawl_lines(crawl_info))
+
+    if keyframes:
+        lines.extend(["", "## Reference Keyframes", ""])
+        for ref_id, frame_paths in keyframes.items():
+            frame_links = [_md_link(Path(fp).name, str(fp)) for fp in frame_paths]
+            lines.append(f"- **`{ref_id}`:** " + ", ".join(frame_links))
 
     lines.extend(["", "## Evidence", ""])
     if deduped_evidence:
@@ -621,6 +944,16 @@ def _safe_fetch_listing_media(
     gaps: list[str],
     emit: Log,
 ) -> None:
+    folder = memory.project_dir(workspace)
+    if any(
+        ref.get("note") == "Google Play listing"
+        and ref.get("file")
+        and (folder / str(ref["file"])).is_file()
+        for ref in memory.list_references(workspace)
+    ):
+        emit("Google Play listing screenshots already stored; skipping duplicate download.\n")
+        return
+
     media_fn = getattr(public_app, "listing_media", None)
     if not callable(media_fn):
         gaps.append("Listing media downloader (public_app.listing_media) is not available.")
@@ -682,6 +1015,89 @@ def _safe_fetch_listing_media(
         })
 
 
+def _screen_name_from_activity(raw: str) -> str:
+    cleaned = memory.clean(raw)
+    if not cleaned:
+        return ""
+    if cleaned.endswith("Activity") and len(cleaned) > len("Activity"):
+        return cleaned[:-len("Activity")]
+    return cleaned
+
+
+def _web_page_screen_name(page_item: dict[str, Any]) -> str:
+    title = memory.clean(page_item.get("title") or "")
+    if title:
+        return title
+    path = urlsplit(str(page_item.get("url") or "")).path.strip("/")
+    return path or "Home"
+
+
+def _extract_apk_package(apk_path: Path) -> str | None:
+    try:
+        tools_dir = workbench.tool_directory()
+    except (WorkbenchError, OSError):
+        return None
+    aapt2 = tools_dir / "aapt2.exe"
+    if not aapt2.is_file():
+        return None
+    try:
+        result = subprocess.run(
+            [str(aapt2), "dump", "badging", str(apk_path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+            creationflags=emulators.NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    match = re.search(r"^package:\s+name=['\"]([^'\"]+)['\"]", result.stdout or "", re.MULTILINE)
+    if not match:
+        return None
+    candidate = match.group(1).strip()
+    return candidate or None
+
+
+def _try_pull_device_apks(
+    workspace: Path,
+    package: str,
+    gaps: list[str],
+    evidence: list[dict[str, str]],
+    log: Log,
+) -> list[Path]:
+    try:
+        attached = devices.list_devices()
+    except (WorkbenchError, OSError):
+        return []
+    if not attached:
+        return []
+
+    pulled_dir = workspace / "pulled-apk"
+    pull_errors: list[str] = []
+    for dev in attached:
+        serial = str(dev.get("serial") or "").strip()
+        if not serial:
+            continue
+        try:
+            pulled = pull_from_device(serial, package, pulled_dir, log=log)
+        except (WorkbenchError, OSError) as exc:
+            pull_errors.append(f"Could not pull {package} from device {serial}: {exc}")
+            continue
+        if pulled:
+            for apk_file in pulled:
+                evidence.append({
+                    "label": f"Pulled APK ({apk_file.name})",
+                    "detail": f"From device {serial}",
+                    "link": apk_file.as_uri(),
+                })
+            return pulled
+    gaps.extend(pull_errors)
+    return []
+
+
 def start_project(
     input_text: str,
     output: Path,
@@ -729,6 +1145,7 @@ def start_project(
     gradle_info: dict[str, Any] | None = None
     web_info: dict[str, Any] | None = None
     local_apks: list[Path] = []
+    local_projects: list[Path] = []
     public_info: dict[str, Any] | None = None
     search_results: list[dict[str, Any]] = []
     crawl_info: dict[str, Any] | None = None
@@ -782,6 +1199,10 @@ def start_project(
                 "detail": str(apk_path),
                 "link": apk_path.as_uri(),
             })
+            if not package:
+                package = _extract_apk_package(apk_path)
+                if package:
+                    classification = {**classification, "package": package}
         else:
             gaps.append(f"APK file not found: {apk_path}")
         if not package:
@@ -795,15 +1216,32 @@ def start_project(
             local_apks = find_local_apks(term)
             if local_apks:
                 break
-        if not local_apks:
-            gaps.append(f"No local APK found for {package or value}; pull from a device or supply an APK.")
         if not linked_source:
             gaps.append("No local source folder linked yet.")
 
     elif kind == "name":
         local_apks = find_local_apks(value)
-        if not local_apks:
-            gaps.append(f"No local APK matching '{value}' found under D:\\Skills or Downloads.")
+        local_projects = find_local_projects(value)
+        for proj in local_projects:
+            evidence.append({
+                "label": f"Local project ({proj.name})",
+                "detail": str(proj),
+                "link": proj.as_uri(),
+            })
+        if len(local_projects) == 1:
+            matched_proj = local_projects[0]
+            if role == "mine" and not linked_source:
+                _update_workspace_source(workspace, matched_proj)
+                linked_source = str(matched_proj)
+                source_to_link = matched_proj
+            elif gradle_info is None and web_info is None:
+                gradle_info, web_info = _inspect_local_source_dir(matched_proj, evidence, gaps)
+                if gradle_info is not None:
+                    package = package or gradle_info.get("applicationId") or gradle_info.get("namespace")
+        elif len(local_projects) > 1 and not linked_source:
+            gaps.append(
+                f"Found {len(local_projects)} local project folder(s) matching '{value}'; confirm which source to link."
+            )
         if not linked_source:
             gaps.append("No local source folder linked yet.")
 
@@ -820,13 +1258,15 @@ def start_project(
                     "link": "crawl/crawl.json",
                 })
                 for page_item in crawl_info.get("pages", []):
+                    screen_name = _web_page_screen_name(page_item)
+                    memory.upsert_screen(workspace, screen_name)
                     for device, shot in (page_item.get("screenshots") or {}).items():
                         shot_path = Path(shot)
                         if shot_path.is_file():
                             memory.add_reference(
                                 workspace,
                                 shot_path,
-                                screen=page_item.get("title") or "Home",
+                                screen=screen_name,
                                 role="target",
                                 device=device if device in memory.DEVICES else None,
                                 note=f"Crawled {page_item.get('url', value)}",
@@ -842,6 +1282,12 @@ def start_project(
         gradle_info, web_info = _inspect_local_source_dir(Path(linked_source), evidence, gaps)
         if gradle_info is not None:
             package = package or gradle_info.get("applicationId") or gradle_info.get("namespace")
+
+    if isinstance(gradle_info, dict):
+        for act in gradle_info.get("activities") or []:
+            screen_name = _screen_name_from_activity(act)
+            if screen_name:
+                memory.upsert_screen(workspace, screen_name)
 
     if not offline and kind != "web_url":
         if kind == "name" and not package:
@@ -873,6 +1319,22 @@ def start_project(
             else:
                 gaps.append("Google Play name search (public_app.search) is not available.")
 
+    if package and not local_apks and kind in ("play_url", "package_id", "name"):
+        for term in _package_search_terms(package):
+            local_apks = find_local_apks(term)
+            if local_apks:
+                break
+
+    if package and not local_apks and kind != "apk":
+        local_apks = _try_pull_device_apks(workspace, package, gaps, evidence, log)
+
+    if not local_apks:
+        if kind in ("play_url", "package_id"):
+            gaps.append(f"No local APK found for {package or value}; pull from a device or supply an APK.")
+        elif kind == "name":
+            gaps.append(f"No local APK matching '{value}' found under D:\\Skills or Downloads.")
+
+    if not offline and kind != "web_url":
         if package:
             try:
                 public_info = public_app.lookup(package)
@@ -896,6 +1358,12 @@ def start_project(
     if not memory.list_requirements(workspace):
         gaps.append("No behavior requirements recorded yet.")
 
+    features = [
+        {"name": item, "status": "missing"}
+        for item in (public_info or {}).get("advertised_indicators", [])
+        if str(item).strip()
+    ]
+
     findings = {
         "name": project_name,
         "role": role,
@@ -903,8 +1371,10 @@ def start_project(
         "source": str(source_to_link) if source_to_link else None,
         "gradle": gradle_info,
         "web": web_info,
+        "local_projects": [str(p) for p in local_projects],
         "local_apks": [str(p) for p in local_apks],
         "public_app": public_info,
+        "features": features,
         "search_results": search_results,
         "crawl": crawl_info,
         "evidence": evidence,
@@ -917,4 +1387,5 @@ def start_project(
         "classification": classification,
         "discovery": str(discovery_md),
         "gaps": saved["gaps"],
+        "search_results": search_results,
     }

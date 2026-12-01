@@ -45,11 +45,13 @@ class ClassifyLocalPaths(unittest.TestCase):
             })
 
     def test_existing_gradle_dir_with_groovy_and_kts(self):
-        for marker in ("settings.gradle", "settings.gradle.kts"):
+        for marker in ("settings.gradle", "settings.gradle.kts", "app/build.gradle", "app/build.gradle.kts"):
             with self.subTest(marker=marker):
                 with tempfile.TemporaryDirectory() as temporary:
                     project = Path(temporary)
-                    (project / marker).write_text("rootProject.name = 'demo'\n", encoding="utf-8")
+                    marker_path = project / marker
+                    marker_path.parent.mkdir(parents=True, exist_ok=True)
+                    marker_path.write_text("android {}\n", encoding="utf-8")
                     result = resolver.classify(str(project))
                     self.assertEqual(result, {
                         "type": "gradle_dir",
@@ -60,7 +62,8 @@ class ClassifyLocalPaths(unittest.TestCase):
     def test_gradle_dir_takes_precedence_over_web_markers(self):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary)
-            (project / "settings.gradle").write_text("", encoding="utf-8")
+            (project / "app").mkdir()
+            (project / "app" / "build.gradle.kts").write_text("", encoding="utf-8")
             (project / "package.json").write_text("{}", encoding="utf-8")
             result = resolver.classify(str(project))
             self.assertEqual(result["type"], "gradle_dir")

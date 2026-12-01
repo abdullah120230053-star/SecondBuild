@@ -25,6 +25,14 @@ def _has_path_separator(text: str) -> bool:
     return any(sep in text for sep in separators)
 
 
+_GRADLE_MARKERS = (
+    ("settings.gradle",),
+    ("settings.gradle.kts",),
+    ("app", "build.gradle"),
+    ("app", "build.gradle.kts"),
+)
+
+
 def classify(text: str) -> dict:
     """Classify a target string into play_url, web_url, apk, gradle_dir, web_dir, package_id, or name."""
     if not isinstance(text, str) or not text.strip():
@@ -45,7 +53,7 @@ def classify(text: str) -> dict:
         if resolved.is_file() and resolved.suffix.lower() == ".apk":
             return {"type": "apk", "value": str(resolved), "package": None}
         if resolved.is_dir():
-            if (resolved / "settings.gradle").is_file() or (resolved / "settings.gradle.kts").is_file():
+            if any(resolved.joinpath(*marker).is_file() for marker in _GRADLE_MARKERS):
                 return {"type": "gradle_dir", "value": str(resolved), "package": None}
             if (resolved / "package.json").is_file() or (resolved / "index.html").is_file():
                 return {"type": "web_dir", "value": str(resolved), "package": None}
