@@ -71,8 +71,17 @@ def newest_system_image(root: Path, api: int | None = None) -> tuple[str, Path]:
 
 
 def avd_home() -> Path:
-    configured = os.environ.get("ANDROID_AVD_HOME")
+    configured = setting("ANDROID_AVD_HOME")
     return Path(configured) if configured else Path(os.environ["USERPROFILE"]) / ".android" / "avd"
+
+
+def avd_folder(name: str, path: Path | None = None) -> Path:
+    if path is not None:
+        return Path(path).resolve()
+    configured = setting("ARB_AVD_DIR")
+    if configured:
+        return (Path(configured) / f"{name}.avd").resolve()
+    return avd_home() / f"{name}.avd"
 
 
 def patch_config(text: str, values: dict[str, str]) -> str:
@@ -96,17 +105,19 @@ def list_avds() -> list[str]:
             if line.strip() and not line.startswith(("INFO", "WARNING"))]
 
 
-def create_tablet(log: Log, name: str = TABLET_NAME, api: int | None = 36) -> Path:
+def create_tablet(log: Log, name: str = TABLET_NAME, api: int | None = 36,
+                  path: Path | None = None) -> Path:
     if not re.fullmatch(r"[A-Za-z0-9._-]+", name):
         raise WorkbenchError("Use letters, digits, dot, dash or underscore in the emulator name.")
     root = sdk_root()
     tools = cmdline_tools_dir(root)
     package, _ = newest_system_image(root, api)
-    folder = avd_home() / f"{name}.avd"
+    folder = avd_folder(name, path)
     config = folder / "config.ini"
     if config.is_file():
         log(f"Tablet emulator already exists: {name}. Refreshing its settings.\n")
     else:
+        folder.parent.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, ANDROID_HOME=str(root), ANDROID_SDK_ROOT=str(root))
         # Invoke AvdManagerCli via java.exe so cmd.exe does not split semicolons in --package.
         command = [
@@ -114,7 +125,8 @@ def create_tablet(log: Log, name: str = TABLET_NAME, api: int | None = 36) -> Pa
             f"-Dcom.android.sdkmanager.toolsdir={tools}",
             "-cp", str(tools / "lib" / "avdmanager-classpath.jar"),
             "com.android.sdklib.tool.AvdManagerCli",
-            "create", "avd", "--name", name, "--package", package, "--device", TABLET_DEVICE,
+            "create", "avd", "--name", name, "--package", package,
+            "--device", TABLET_DEVICE, "--path", str(folder),
         ]
         log(f"> {subprocess.list2cmdline(command)}\n")
         # avdmanager may ask about a custom hardware profile. Answer no.

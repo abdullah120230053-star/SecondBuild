@@ -1,6 +1,8 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from workbench import WorkbenchError
 import emulators
@@ -77,6 +79,25 @@ class ConfigPatch(unittest.TestCase):
         self.assertEqual(emulators.TABLET_PROFILE["hw.initialOrientation"], "landscape")
         self.assertEqual(emulators.TABLET_PROFILE["hw.keyboard"], "yes")
         self.assertEqual(emulators.TABLET_DEVICE, "pixel_tablet")
+
+
+class AvdFolder(unittest.TestCase):
+    def test_explicit_path_wins_over_configured_and_default(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            explicit = Path(temporary) / "custom.avd"
+            with patch.dict(os.environ, {"ARB_AVD_DIR": str(Path(temporary) / "env")}):
+                self.assertEqual(emulators.avd_folder("Tab", explicit), explicit.resolve())
+
+    def test_configured_avd_dir_is_used_when_path_omitted(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with patch.dict(os.environ, {"ARB_AVD_DIR": temporary}):
+                self.assertEqual(emulators.avd_folder("Tab"),
+                                 (Path(temporary) / "Tab.avd").resolve())
+
+    def test_falls_back_to_avd_home_when_unset(self):
+        with patch("emulators.setting", return_value=None):
+            expected = Path(os.environ["USERPROFILE"]) / ".android" / "avd" / "Tab.avd"
+            self.assertEqual(emulators.avd_folder("Tab"), expected)
 
 
 if __name__ == "__main__":

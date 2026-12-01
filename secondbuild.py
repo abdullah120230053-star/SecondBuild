@@ -105,12 +105,14 @@ def emulator_commands(parser):
     tablet = actions.add_parser("create-tablet", help="Create or refresh the SecondBuild tablet AVD.")
     tablet.add_argument("--name", default=emulators.TABLET_NAME)
     tablet.add_argument("--api", type=int, default=36)
+    tablet.add_argument("--path", type=Path,
+                        help="Folder for the AVD data files (default: ARB_AVD_DIR or ANDROID_AVD_HOME).")
 
 
 def handle_emulator(options):
     if options.action == "list":
         return {"avds": emulators.list_avds()}
-    folder = emulators.create_tablet(stderr_log, options.name, options.api)
+    folder = emulators.create_tablet(stderr_log, options.name, options.api, options.path)
     return {"avd": str(folder), "name": options.name}
 
 
