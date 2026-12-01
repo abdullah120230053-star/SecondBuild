@@ -19,8 +19,9 @@ import project_memory as memory
 import release
 import samples
 import scenarios
+import web
 from setup_check import WORKFLOWS, check_setup
-from workbench import Workspace, WorkbenchError, build, inspect
+from workbench import Workspace, WorkbenchError, build, detect_project_source, inspect
 
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 
@@ -117,15 +118,22 @@ def run_operation(options):
                 matrix=options.matrix,
                 log=log,
             )
+            runs = result.get("runs", [])
+            passed_count = sum(1 for item in runs if item.get("passed"))
             emit("operation", "Scenario run complete", operation=command,
                  state="succeeded" if result.get("passed") else "failed",
+                 summary=f"{passed_count}/{len(runs)} passed",
                  workspace=result.get("workspace"))
         else:
             build_dir = (release.latest_build_dir(options.workspace, options.build)
                          if options.build is not None else None)
             result = compare.compare_build(options.workspace, build_dir)
+            pairs = result.get("pairs", [])
+            regressions = result.get("regressions", [])
             emit("operation", "Comparison complete", operation=command,
-                 state="succeeded", comparison=result["compare_md"])
+                 state="succeeded",
+                 summary=f"{len(pairs)} compared, {len(regressions)} regressions",
+                 comparison=result["compare_md"])
     except KeyboardInterrupt:
         emit("operation", f"{attempted} interrupted", operation=command, state="failed")
         raise
@@ -338,8 +346,61 @@ def handle_baseline(options):
     return compare.approve_baseline(options.workspace, options.screen, build_dir)
 
 
+def _is_web_perf_target(workspace: Path, build_dir: Path) -> bool:
+    ws_root = Path(workspace).resolve()
+    ws_info = _read_optional_json(ws_root / "workspace.json")
+    build_info = _read_optional_json(build_dir / "build.json")
+    build_kind = str(build_info.get("kind") or "").strip().lower()
+    if build_kind == "web":
+        return True
+    if build_kind in {"gradle", "android", "apk"}:
+        return False
+    for raw_source in (build_info.get("source"), ws_info.get("source")):
+        source_text = str(raw_source or "").strip()
+        if source_text and Path(source_text).is_dir():
+            try:
+                return detect_project_source(Path(source_text)) == "web"
+            except WorkbenchError:
+                pass
+    if any(build_dir.glob("*.apk")):
+        return False
+    return (build_dir / "index.html").is_file() or (build_dir / "dist" / "index.html").is_file()
+
+
+def _resolve_perf_scenario(workspace: Path, scenario_arg: str) -> dict:
+    raw = str(scenario_arg).strip()
+    direct = Path(raw)
+    if direct.is_file():
+        return scenarios.load_scenario(direct)
+    ws_root = Path(workspace).resolve()
+    scenarios_dir = ws_root / memory.PROJECT / "scenarios"
+    if scenarios_dir.is_dir():
+        for candidate in (scenarios_dir / raw, scenarios_dir / f"{raw}.json"):
+            if candidate.is_file():
+                return scenarios.load_scenario(candidate)
+        needle = raw.casefold()
+        for path in sorted(scenarios_dir.glob("*.json")):
+            data = scenarios.load_scenario(path)
+            if (
+                str(data.get("name") or "").casefold() == needle
+                or path.stem.casefold() == needle
+                or path.name.casefold() == needle
+            ):
+                return data
+    raise WorkbenchError(f"Scenario not found: {scenario_arg}")
+
+
 def handle_perf(options):
     build_dir = release.latest_build_dir(options.workspace, options.build)
+    if _is_web_perf_target(options.workspace, build_dir):
+        serve_dir = (
+            build_dir / "dist"
+            if (build_dir / "dist").is_dir() and not (build_dir / "index.html").is_file()
+            else build_dir
+        )
+        with web.serve_static(serve_dir) as (url, _server):
+            return perf.measure_web(url, build_dir, stderr_log)
+
     package, activity = _resolve_android_target(
         options.workspace, build_dir, options.package, options.activity
     )
@@ -354,6 +415,17 @@ def handle_perf(options):
         device_label = running[0].get("label") or (
             "emulator" if serial.startswith("emulator-") else "physical"
         )
+    scenario_fn = None
+    if options.scenario:
+        scenario_data = _resolve_perf_scenario(options.workspace, options.scenario)
+        scenario_out = build_dir / "evidence" / f"perf-{memory.slug(scenario_data['name'])}"
+        scenario_fn = lambda: scenarios.replay_android(
+            serial,
+            package,
+            scenario_data,
+            scenario_out,
+            stderr_log,
+        )
     return perf.measure_android(
         serial,
         package,
@@ -362,6 +434,7 @@ def handle_perf(options):
         stderr_log,
         runs=options.runs,
         device_label=device_label,
+        scenario_fn=scenario_fn,
     )
 
 
@@ -558,13 +631,18 @@ def main():
     baseline_approve.add_argument("--screen", required=True)
     baseline_approve.add_argument("--build", type=int)
 
-    perf_parser = commands.add_parser("perf", help="Measure Android startup, frame, and memory metrics.")
+    perf_parser = commands.add_parser("perf", help="Measure Android startup, frame, and memory metrics, or web timing metrics.")
     perf_parser.add_argument("workspace", type=Path)
     perf_parser.add_argument("--build", type=int)
     perf_parser.add_argument("--device")
     perf_parser.add_argument("--package")
     perf_parser.add_argument("--activity")
     perf_parser.add_argument("--runs", type=int, default=5)
+    perf_parser.add_argument(
+        "--scenario",
+        default=None,
+        help="Optional scenario name or JSON path to replay during gfxinfo capture.",
+    )
 
     sample_parser = commands.add_parser("sample", help="Generate deterministic heavy test samples.")
     sample_actions = sample_parser.add_subparsers(dest="action", required=True)

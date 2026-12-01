@@ -1,4 +1,4 @@
-"""Android performance measurement and adb output parsers."""
+"""Android and web performance measurement and adb output parsers."""
 
 from __future__ import annotations
 
@@ -9,10 +9,12 @@ import statistics
 import subprocess
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import emulators
 import project_memory as memory
+import web
 from workbench import Log, WorkbenchError
 
 _TOTAL_TIME_RE = re.compile(r"\bTotalTime:\s*(\d+)")
@@ -161,6 +163,104 @@ def measure_android(
         "startup_runs_ms": startup_runs_ms,
         "frames": frames,
         "memory_pss_kb": memory_pss_kb,
+        "pen_latency": "not measured",
+    }
+    _write_json(out_dir / "perf.json", report)
+    return report
+
+
+_WEB_PERF_JS = """() => new Promise((resolve) => {
+    const nav = performance.getEntriesByType('navigation')[0];
+    const result = {
+        domContentLoadedMs: nav ? Math.round(nav.domContentLoadedEventEnd * 100) / 100 : null,
+        loadMs: nav ? Math.round(nav.loadEventEnd * 100) / 100 : null,
+        ttfbMs: nav ? Math.round(nav.responseStart * 100) / 100 : null,
+        durationMs: nav ? Math.round(nav.duration * 100) / 100 : null,
+        lcpMs: null,
+    };
+    const lcpEntries = performance.getEntriesByType('largest-contentful-paint');
+    if (lcpEntries && lcpEntries.length) {
+        const last = lcpEntries[lcpEntries.length - 1];
+        const val = last.startTime || last.renderTime || last.loadTime;
+        if (typeof val === 'number') {
+            result.lcpMs = Math.round(val * 100) / 100;
+        }
+        resolve(result);
+        return;
+    }
+    if (typeof PerformanceObserver === 'undefined') {
+        resolve(result);
+        return;
+    }
+    let settled = false;
+    const finish = (observer) => {
+        if (settled) return;
+        settled = true;
+        try { observer.disconnect(); } catch (_) {}
+        resolve(result);
+    };
+    try {
+        const observer = new PerformanceObserver((list) => {
+            const entries = list.getEntries();
+            if (entries && entries.length) {
+                const last = entries[entries.length - 1];
+                const val = last.startTime || last.renderTime || last.loadTime;
+                if (typeof val === 'number') {
+                    result.lcpMs = Math.round(val * 100) / 100;
+                }
+            }
+        });
+        observer.observe({ type: 'largest-contentful-paint', buffered: true });
+        setTimeout(() => {
+            try {
+                const buffered = observer.takeRecords();
+                if (buffered && buffered.length) {
+                    const last = buffered[buffered.length - 1];
+                    const val = last.startTime || last.renderTime || last.loadTime;
+                    if (typeof val === 'number') {
+                        result.lcpMs = Math.round(val * 100) / 100;
+                    }
+                }
+            } catch (_) {}
+            finish(observer);
+        }, 50);
+    } catch (_) {
+        resolve(result);
+    }
+})"""
+
+
+def measure_web(url: str, out: Path, log: Log | None = None) -> dict:
+    """Measure browser Navigation Timing and LCP for a URL via Playwright, writing perf.json."""
+    sync_playwright = web._require_playwright()
+    cleaned_url = memory.clean(url)
+    parts = urlsplit(cleaned_url)
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        raise WorkbenchError(f"Web performance URL must be an http or https URL: {url}")
+
+    emit: Log = log if log is not None else (lambda _text: None)
+    with sync_playwright() as pw:
+        browser = web._launch_browser(pw)
+        try:
+            context = browser.new_context()
+            page = context.new_page()
+            emit(f"Measuring web performance for {cleaned_url}\n")
+            page.goto(cleaned_url, wait_until="load", timeout=30000)
+            raw_metrics = page.evaluate(_WEB_PERF_JS)
+        finally:
+            browser.close()
+
+    metrics = raw_metrics if isinstance(raw_metrics, dict) else {}
+    out_dir = Path(out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    report = {
+        "device_label": "browser",
+        "url": cleaned_url,
+        "domContentLoadedMs": metrics.get("domContentLoadedMs"),
+        "loadMs": metrics.get("loadMs"),
+        "ttfbMs": metrics.get("ttfbMs"),
+        "durationMs": metrics.get("durationMs"),
+        "lcpMs": metrics.get("lcpMs"),
         "pen_latency": "not measured",
     }
     _write_json(out_dir / "perf.json", report)

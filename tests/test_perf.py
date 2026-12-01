@@ -1,4 +1,5 @@
 import json
+import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -197,6 +198,91 @@ class MeasureAndroidTests(unittest.TestCase):
                  patch("perf.subprocess.run", return_value=SimpleNamespace(returncode=1, stdout="", stderr="device offline")):
                 with self.assertRaises(WorkbenchError):
                     perf.measure_android("emulator-5554", "com.example.notes", ".MainActivity", root / "out", None)
+
+
+class MeasureWebTests(unittest.TestCase):
+    def test_measure_web_raises_when_playwright_missing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out_dir = Path(temporary) / "out"
+            with patch.dict(sys.modules, {"playwright": None, "playwright.sync_api": None}):
+                with self.assertRaises(WorkbenchError) as err:
+                    perf.measure_web("http://127.0.0.1:8080/", out_dir)
+                self.assertIn(
+                    "Playwright is not installed. Run pip install playwright and playwright install chromium.",
+                    str(err.exception),
+                )
+
+    def test_measure_web_wraps_launch_errors_as_workbench_error(self):
+        class BrokenPW:
+            def __enter__(self):
+                def fail_launch(**kwargs):
+                    raise RuntimeError("Chromium binary missing")
+
+                return SimpleNamespace(chromium=SimpleNamespace(launch=fail_launch))
+
+            def __exit__(self, *args):
+                return False
+
+        broken_api = SimpleNamespace(sync_playwright=lambda: BrokenPW())
+        with tempfile.TemporaryDirectory() as temporary:
+            out_dir = Path(temporary) / "out"
+            with patch.dict(sys.modules, {"playwright": SimpleNamespace(), "playwright.sync_api": broken_api}):
+                with self.assertRaises(WorkbenchError) as err:
+                    perf.measure_web("http://127.0.0.1:8080/", out_dir)
+                self.assertIn("Chromium", str(err.exception))
+
+    def test_measure_web_writes_perf_json_with_browser_timing_and_lcp(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out_dir = Path(temporary) / "build-0001"
+            visited = []
+            closed = {"value": False}
+
+            class FakePage:
+                def goto(self, url, **kwargs):
+                    visited.append(url)
+                    return SimpleNamespace(status=200)
+
+                def evaluate(self, script):
+                    self.last_script = script
+                    return {
+                        "domContentLoadedMs": 42.5,
+                        "loadMs": 95.25,
+                        "ttfbMs": 12.1,
+                        "durationMs": 96.0,
+                        "lcpMs": 110.4,
+                    }
+
+            fake_browser = SimpleNamespace(
+                new_context=lambda **kwargs: SimpleNamespace(new_page=lambda: FakePage()),
+                close=lambda: closed.__setitem__("value", True),
+            )
+
+            class FakeSyncPW:
+                def __enter__(self):
+                    return SimpleNamespace(chromium=SimpleNamespace(launch=lambda **kwargs: fake_browser))
+
+                def __exit__(self, *args):
+                    return False
+
+            fake_api = SimpleNamespace(sync_playwright=lambda: FakeSyncPW())
+            logs = []
+            with patch.dict(sys.modules, {"playwright": SimpleNamespace(), "playwright.sync_api": fake_api}):
+                result = perf.measure_web("http://127.0.0.1:4173/", out_dir, logs.append)
+
+            self.assertTrue(closed["value"])
+            self.assertEqual(visited, ["http://127.0.0.1:4173/"])
+            perf_file = out_dir / "perf.json"
+            self.assertTrue(perf_file.is_file())
+            written = json.loads(perf_file.read_text(encoding="utf-8"))
+            self.assertEqual(result, written)
+            self.assertEqual(written["device_label"], "browser")
+            self.assertEqual(written["url"], "http://127.0.0.1:4173/")
+            self.assertEqual(written["domContentLoadedMs"], 42.5)
+            self.assertEqual(written["loadMs"], 95.25)
+            self.assertEqual(written["ttfbMs"], 12.1)
+            self.assertEqual(written["durationMs"], 96.0)
+            self.assertEqual(written["lcpMs"], 110.4)
+            self.assertEqual(written["pen_latency"], "not measured")
 
 
 class SamplesTests(unittest.TestCase):

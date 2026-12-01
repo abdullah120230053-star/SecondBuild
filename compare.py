@@ -28,10 +28,11 @@ def _write_text_atomic(path: Path, text: str) -> None:
     os.replace(temporary, path)
 
 
-def _build_sort_key(path: Path) -> tuple[float, int, str]:
-    match = re.search(r"(\d+)$", path.name)
-    num = int(match.group(1)) if match else -1
-    return (path.stat().st_mtime, num, path.name)
+def _build_sort_key(path: Path) -> tuple[int, int, float, str]:
+    match = re.fullmatch(r"build-(\d+)", path.name)
+    if match:
+        return (1, int(match.group(1)), path.stat().st_mtime, path.name)
+    return (0, 0, path.stat().st_mtime, path.name)
 
 
 def _resolve_build_dir(workspace: Path, build_dir: Path | None = None) -> Path:
@@ -299,7 +300,14 @@ def compare_build(
     folder = memory.project_dir(ws)
     resolved_build = _resolve_build_dir(ws, build_dir)
     evidence_dir = resolved_build / "evidence"
-    evidence_pngs = sorted(evidence_dir.rglob("*.png")) if evidence_dir.is_dir() else []
+    evidence_images = (
+        sorted(
+            path for path in evidence_dir.rglob("*")
+            if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES
+        )
+        if evidence_dir.is_dir()
+        else []
+    )
 
     references = memory.list_references(ws)
     names_by_slug = _screen_name_lookup(folder, references)
@@ -347,7 +355,7 @@ def compare_build(
         screen_name = str(ref.get("screen") or ref_path.stem)
         screen_slug = memory.slug(screen_name)
         matched = _find_matching_evidence(
-            evidence_pngs,
+            evidence_images,
             screen_slug,
             evidence_dir,
             device=ref.get("device"),
@@ -369,7 +377,7 @@ def compare_build(
         for baseline_path in sorted(baselines_dir.glob("*.png")):
             screen_slug = memory.slug(baseline_path.stem)
             screen_name = names_by_slug.get(screen_slug, baseline_path.stem)
-            matched = _find_matching_evidence(evidence_pngs, screen_slug, evidence_dir)
+            matched = _find_matching_evidence(evidence_images, screen_slug, evidence_dir)
             for idx, (_, ev_path) in enumerate(matched, 1):
                 label = f"baseline-{screen_slug}" if len(matched) == 1 else f"baseline-{screen_slug}-{idx}"
                 run_pair(

@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import setup_check
+import secondbuild
 import verify
 from workbench import WorkbenchError
 
@@ -109,6 +110,23 @@ class SetupCheckTests(unittest.TestCase):
             self.assertFalse(missing_report["workflows"]["emulator"]["paths_found"])
             self.assertFalse(missing_report["checks"]["android-sdk"]["found"])
             self.assertFalse(missing_report["checks"]["adb"]["found"])
+
+    def test_doctor_workflow_exit_codes(self):
+        real_find_spec = setup_check.find_spec
+
+        def missing_playwright(name, *args, **kwargs):
+            if name == "playwright":
+                return None
+            return real_find_spec(name, *args, **kwargs)
+
+        with patch.object(sys, "argv", ["secondbuild.py", "doctor", "--workflow", "compare"]), \
+             redirect_stdout(io.StringIO()):
+            self.assertEqual(secondbuild.main(), 0)
+
+        with patch("setup_check.find_spec", side_effect=missing_playwright), \
+             patch.object(sys, "argv", ["secondbuild.py", "doctor", "--workflow", "web"]), \
+             redirect_stdout(io.StringIO()):
+            self.assertEqual(secondbuild.main(), 1)
 
 
 class VerifyWorkflowTests(unittest.TestCase):

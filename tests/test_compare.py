@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -21,7 +22,8 @@ def _make_image(
         draw = ImageDraw.Draw(img)
         for box, fill in rects:
             draw.rectangle(box, fill=fill)
-    img.save(path, "PNG")
+    fmt = "JPEG" if path.suffix.lower() in {".jpg", ".jpeg"} else "PNG"
+    img.save(path, fmt)
     return path
 
 
@@ -172,6 +174,40 @@ class BaselineAndCompareBuildTests(unittest.TestCase):
         md_text = compare_md.read_text(encoding="utf-8")
         self.assertIn("REGRESSION", md_text)
         self.assertIn("notes", md_text)
+
+    def test_numeric_build_dir_beats_newer_mtime_in_build_0001(self):
+        target_ref = _make_image(self.root / "home_target.png", (100, 100), (25, 35, 45))
+        memory.add_reference(self.workspace, target_ref, screen="Home", role="target")
+
+        b1 = self.workspace / "builds" / "build-0001"
+        b2 = self.workspace / "builds" / "build-0002"
+        _make_image(b1 / "evidence" / "home.png", (100, 100), (200, 10, 10))
+        _make_image(b2 / "evidence" / "home.png", (100, 100), (25, 35, 45))
+
+        # Make build-0001 strictly newer by mtime than build-0002.
+        os.utime(b2, (1_700_000_000, 1_700_000_000))
+        os.utime(b1, (1_800_000_000, 1_800_000_000))
+
+        result = compare.compare_build(self.workspace)
+        payload = json.loads(Path(result["compare_json"]).read_text(encoding="utf-8"))
+        self.assertEqual(Path(payload["build_dir"]), b2.resolve())
+        self.assertEqual(len(result["pairs"]), 1)
+        self.assertEqual(result["pairs"][0]["score"], 0.0)
+
+        baseline = compare.approve_baseline(self.workspace, "Home")
+        self.assertTrue(Path(baseline["baseline"]).is_file())
+
+    def test_compare_build_matches_jpg_evidence(self):
+        target_ref = _make_image(self.root / "home_target.png", (100, 100), (25, 35, 45))
+        memory.add_reference(self.workspace, target_ref, screen="Home", role="target")
+
+        b1 = self.workspace / "builds" / "build-0001"
+        jpg_ev = _make_image(b1 / "evidence" / "home.jpg", (100, 100), (25, 35, 45))
+
+        result = compare.compare_build(self.workspace)
+        self.assertEqual(len(result["pairs"]), 1)
+        self.assertEqual(Path(result["pairs"][0]["candidate"]), jpg_ev.resolve())
+        self.assertLess(result["pairs"][0]["score"], 2.0)
 
 
 class WriteParityTests(unittest.TestCase):

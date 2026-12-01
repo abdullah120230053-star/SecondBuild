@@ -49,6 +49,8 @@ A store listing describes the published product. The APK report shows evidence f
 | **Standalone Android APK** | Review APK features. Read JADX output in `reference/` and edit resources, the manifest, or smali in `editable/`. | Repack with Apktool and sign a test APK. |
 | **Individual Android split APK** | Review the supplied split when it can be decoded. | A standalone APK is required. |
 | **APK with an incomplete decode** | Recover a partial review when Apktool can still read its manifest. The report labels the missing coverage. | A full decode of a standalone APK is required. |
+| **Android Gradle project** | Discover activities, `applicationId`, version metadata, and screens from local Gradle source (`start`). | Build a debug APK with `gradlew.bat :app:assembleDebug :app:lintDebug` (auto-bumping `versionCode`), replay scenarios, and measure performance. |
+| **Website (static or framework)** | Crawl same-origin pages across desktop, tablet, and phone viewports (`start` / `web.crawl`) or inspect local static/Node source (`package.json` / `index.html`). | Stage static files or run `npm run build`, preview locally, replay Playwright scenarios, and measure browser performance. |
 | **Windows .NET EXE or DLL** | Recover a C# project with ILSpyCmd. SecondBuild can locate the managed DLL next to a native .NET launcher and import companion assemblies. | Build with the .NET SDK. Install the targeting pack or resolve references if MSBuild reports them missing. |
 | **Native Windows PE** | Use REA for a PE report. With Ghidra configured, supply a function name or address for pseudocode. | Reference material only. |
 
@@ -81,7 +83,9 @@ Set paths in the environment or in a `tools.local.json` object beside `app.py`. 
 
 | Workflow | Tools and path settings |
 | --- | --- |
-| **Android** | JDK 17 via `JAVA_HOME`. Use Android SDK Build Tools 36.0.0 via `ANDROID_HOME` for the SDK root or `ARB_ANDROID_BUILD_TOOLS` for the version folder. Set `ARB_APKTOOL_JAR` to [Apktool 3.0.3](https://github.com/iBotPeaches/Apktool/releases/tag/v3.0.3) and `ARB_JADX_JAR` to `lib/jadx-1.5.7-all.jar` from [JADX 1.5.7](https://github.com/skylot/jadx/releases/tag/v1.5.7). |
+| **Android** | JDK 17 via `JAVA_HOME`. Use Android SDK Build Tools 36.0.0 via `ANDROID_HOME` for the SDK root or `ARB_ANDROID_BUILD_TOOLS` for the version folder. Set `ARB_APKTOOL_JAR` to [Apktool 3.0.3](https://github.com/iBotPeaches/Apktool/releases/tag/v3.0.3) and `ARB_JADX_JAR` to `lib/jadx-1.5.7-all.jar` from [JADX 1.5.7](https://github.com/skylot/jadx/releases/tag/v1.5.7). For Gradle builds, scenario replay, and emulator checks, ensure Android SDK `platform-tools` (`adb`), `emulator`, and `cmdline-tools` (`avdmanager`) are available under `ANDROID_HOME` (or on `PATH`). |
+| **Visual comparison** | Pillow (`>=11`) is installed via `requirements.txt` for screenshot diffing, side-by-side images, and baseline promotion (`compare` / `baseline approve`). |
+| **Web (optional)** | Playwright is optional for live website crawling, Playwright scenario replay, and browser performance metrics (`pip install playwright && playwright install chromium`). Static web staging, local serving, and `verify.py web` work without Playwright. |
 | **.NET** | [.NET SDK 10.0.404](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) and [ILSpyCmd 11.2.0.10050](https://www.nuget.org/packages/ilspycmd/11.2.0.10050) were tested. Install with `dotnet tool install --global ilspycmd --version 11.2.0.10050`. Set `ARB_DOTNET` or `ARB_ILSPYCMD` for non-default paths. ILSpyCmd accepts its executable or .NET tool shim. |
 | **Native, optional** | REA 6.7.0 and Node 24.14.1 were tested for PE reports. Install with `npm install --prefix C:\tools\secondbuild-rea rea-agents@6.7.0` and set `ARB_REA_CLI` to `node_modules\rea-agents\scripts\rea.mjs` within that prefix. See the [REA Windows Ghidra setup](https://github.com/skywalklab/reverse-engineer-anything/blob/main/docs/providers/windows-ghidra-p0.md) for optional pseudocode. |
 
@@ -157,8 +161,10 @@ The CLI writes JSON results to stdout and UTF-8 logs to stderr. Use `doctor --wo
 python verify.py android --android-jar "C:\Android\Sdk\platforms\android-36\android.jar" --adb "C:\Android\Sdk\platform-tools\adb.exe" --serial emulator-5554
 python verify.py dotnet
 python verify.py native
+python verify.py web
+python verify.py android-project
 ```
 
-Start the Android emulator before running the Android check. The sample checks have verified the APK review before editing, APK signing and the changed label on API 36, a C# edit that changes the sample’s output from 22 to 42, and an REA PE resources report. The rebuild checks also confirm a failed attempt shows diagnostics and leaves earlier outputs intact.
+Start the Android emulator before running the Android check. The sample checks have verified the APK review before editing, APK signing and the changed label on API 36, a C# edit that changes the sample’s output from 22 to 42, an REA PE resources report, the static web workflow with local server and release summary (`verify.py web`), and Android Gradle classification/inspection/`versionCode` bumping (`verify.py android-project`). The rebuild checks also confirm a failed attempt shows diagnostics and leaves earlier outputs intact.
 
 </details>
