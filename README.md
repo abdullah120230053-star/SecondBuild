@@ -109,6 +109,19 @@ python secondbuild.py inspect "C:\apps\Sample.exe" --output "C:\Workspaces" --co
 python secondbuild.py build "C:\Workspaces\the-created-workspace"
 ```
 
+### Project memory and emulators
+
+```powershell
+python secondbuild.py emulator create-tablet
+python secondbuild.py project new --name "StarrNote" --output "C:\Workspaces" --source "D:\Skills\StarNote"
+python secondbuild.py pref add "<workspace>" "Weekly planners start Saturday" --scope "screen:Planner"
+python secondbuild.py ref add "<workspace>" "C:\shots\notes-target.png" --screen Notes --role target --device tablet --orientation landscape
+python secondbuild.py req add "<workspace>" --screen Notes --given "Continuous vertical" --when "drag half a page and release" --then "both pages stay visible"
+python secondbuild.py project status "<workspace>"
+```
+
+Project memory lives in the workspace's `project` folder: scoped preferences, references, requirements, the screen map and an append-only decision log.
+
 The CLI writes JSON results to stdout and UTF-8 logs to stderr. Use `doctor --workflow apk-inspect` to check one workflow and get a nonzero exit code when a prerequisite is missing. Doctor checks paths and Python module availability. The sample checks verify tool execution. APK inspection returns `feature_report` and `feature_data`. For live progress, run `python secondbuild.py progress start --title "Review app"` and pass `--progress "<journal>"` to `inspect` or `build`. Run `python secondbuild.py progress --help` for notes, completion, and reopening.
 
 <details>

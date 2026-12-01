@@ -21,4 +21,14 @@ Use the local Python CLI shown below. Select the exact input and output parent f
 3. For rebuildable inputs, run `build "<workspace>" --progress "<journal>"`. Verify the behavior on a selected test emulator or by running the rebuilt test app when requested. Identify any requested feature that requires an independent service.
 4. End with `progress finish "<journal>" completed|failed|stopped "<result and what remains>"`, using one state. Use `progress view "<journal>"` to reopen a window.
 
+## Project memory
+
+Use project memory whenever the user wants to build or change an app toward a reference.
+
+1. At the start of every session, run `project status "<workspace>"` and continue from its open questions, gaps and last build. For a new project, run `project new --name "<name>" --output "<parent>" [--source "<project folder>"]`. Link existing source folders in place.
+2. Before changing code for any user correction, record it: `pref add` for rules (scope `global`, `screen:<name>`, `device:phone|tablet` or `target:android|web`) or `req add` for testable behavior with `--screen`, `--given`, `--when` and `--then`. Name the screen in every requirement.
+3. Store each screenshot, recording or sketch with `ref add --screen --role target|current`, including `--device` and `--orientation` when known. Add each screen's controls and open questions with `screen add`, and record answers with `screen answer`.
+4. Before building, read `pref list --screen "<screen>"` for every screen you change, so rules from other screens and devices still apply.
+5. To test on a tablet, create the emulator with `emulator create-tablet`. Label results as emulator or physical.
+
 Prefix the examples with `python "<SecondBuild folder>\secondbuild.py"`. The CLI returns JSON on stdout and tool logs on stderr. Read the README for dependency setup.
