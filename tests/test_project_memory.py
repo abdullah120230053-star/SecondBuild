@@ -165,9 +165,15 @@ class Requirements(Base):
             memory.add_requirement(self.workspace, "Notes", "a", "b", "c", devices=("tablet",))
 
     def test_whitespace_scenario_becomes_none(self):
-        record = memory.add_requirement(self.workspace, "Notes", "a", "b", "c", scenario="   ")
+        record = memory.add_requirement(self.workspace, "Notes", "a", "b", "c", scenario="   \t ")
         self.assertIsNone(record["scenario"])
+        self.assertIsNone(memory.list_requirements(self.workspace)[0]["scenario"])
         self.assertIn(record["id"], memory.project_status(self.workspace)["requirements_without_scenario"])
+
+        trimmed = memory.add_requirement(
+            self.workspace, "Notes", "a", "b", "d", scenario="  scenarios/notes.json  "
+        )
+        self.assertEqual(trimmed["scenario"], "scenarios/notes.json")
 
 
 class Screens(Base):
@@ -226,16 +232,23 @@ class Status(Base):
     def test_status_ignores_blank_decision_lines_and_orders_builds_numerically(self):
         memory.add_preference(self.workspace, "Launch offline")
         decisions_path = self.workspace / memory.PROJECT / memory.DECISIONS
-        decisions_path.write_text(decisions_path.read_text(encoding="utf-8") + "\n   \n", encoding="utf-8")
+        decisions_path.write_text(decisions_path.read_text(encoding="utf-8") + "\n   \n\t\n", encoding="utf-8")
         b1 = self.workspace / "builds" / "build-0001"
         b2 = self.workspace / "builds" / "build-0002"
-        b2.mkdir(parents=True)
-        b1.mkdir(parents=True)
+        b10 = self.workspace / "builds" / "build-0010"
+        legacy = self.workspace / "builds" / "build-deadbeef"
+        for path in (b1, b2, b10, legacy):
+            path.mkdir(parents=True)
+        os.utime(legacy, (2_100_000_000, 2_100_000_000))
         os.utime(b1, (2_000_000_000, 2_000_000_000))
-        os.utime(b2, (1_000_000_000, 1_000_000_000))
+        os.utime(b2, (1_500_000_000, 1_500_000_000))
+        os.utime(b10, (1_000_000_000, 1_000_000_000))
         status = memory.project_status(self.workspace)
         self.assertEqual(status["last_decision"]["action"], "preference")
-        self.assertTrue(status["last_build"].endswith("build-0002"))
+        self.assertTrue(status["last_build"].endswith("build-0010"))
+
+        decisions_path.write_text("  \n\n", encoding="utf-8")
+        self.assertIsNone(memory.project_status(self.workspace)["last_decision"])
 
 
 if __name__ == "__main__":

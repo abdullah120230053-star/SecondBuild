@@ -94,14 +94,6 @@ def _sdk_env(root: Path) -> dict[str, str]:
     return env
 
 
-def _sdk_env(root: Path) -> dict[str, str]:
-    env = dict(os.environ, ANDROID_HOME=str(root), ANDROID_SDK_ROOT=str(root))
-    configured_avd_home = setting("ANDROID_AVD_HOME")
-    if configured_avd_home:
-        env["ANDROID_AVD_HOME"] = configured_avd_home
-    return env
-
-
 def avd_folder(name: str, path: Path | None = None) -> Path:
     if path is not None:
         return Path(path).resolve()
@@ -130,8 +122,9 @@ def list_avds() -> list[str]:
     result = subprocess.run([str(emulator), "-list-avds"], capture_output=True, text=True,
                             encoding="utf-8", errors="replace", env=_sdk_env(root),
                             check=True, creationflags=NO_WINDOW)
-    return [line.strip() for line in result.stdout.splitlines()
-            if line.strip() and not line.startswith(("INFO", "WARNING"))]
+    lines = (result.stdout or "").splitlines()
+    return [stripped for line in lines
+            if (stripped := line.strip()) and not stripped.startswith(("INFO", "WARNING"))]
 
 
 def create_tablet(log: Log, name: str = TABLET_NAME, api: int | None = 36,
@@ -143,9 +136,9 @@ def create_tablet(log: Log, name: str = TABLET_NAME, api: int | None = 36,
     package, _ = newest_system_image(root, api)
     folder = avd_folder(name, path)
     config = folder / "config.ini"
-    ini_file = avd_home() / f"{name}.ini"
     if config.is_file():
         log(f"Tablet emulator already exists: {name}. Refreshing its settings.\n")
+        ini_file = avd_home() / f"{name}.ini"
         if not ini_file.is_file():
             ini_file.parent.mkdir(parents=True, exist_ok=True)
             ini_file.write_text(
@@ -167,8 +160,9 @@ def create_tablet(log: Log, name: str = TABLET_NAME, api: int | None = 36,
         log(f"> {subprocess.list2cmdline(command)}\n")
         # avdmanager may ask about a custom hardware profile. Answer no.
         result = subprocess.run(command, input="no\n", capture_output=True, text=True,
+                                encoding="utf-8", errors="replace",
                                 env=env, cwd=root, creationflags=NO_WINDOW)
-        log(result.stdout + result.stderr)
+        log((result.stdout or "") + (result.stderr or ""))
         if result.returncode or not config.is_file():
             raise WorkbenchError(f"avdmanager could not create {name}. See output above.")
     config.write_text(patch_config(config.read_text(encoding="utf-8"), TABLET_PROFILE),
@@ -261,20 +255,20 @@ def boot(name: str = TABLET_NAME, log: Log = lambda _: None, timeout: int = 180)
             if state == "device" and _boot_completed(adb, serial):
                 log(f"Emulator {name} already booted ({serial}).\n")
                 return serial
-            booting_serial = serial
-            break
+            if booting_serial is None:
+                booting_serial = serial
     if booting_serial is not None:
-        log(f"Emulator {name} is still booting ({booting_serial}); waiting.\n")
+        log(f"Emulator {name} is still booting ({booting_serial}); waiting up to {timeout}s.\n")
         deadline = time.monotonic() + timeout
         while True:
-            current = dict(_adb_devices(adb))
-            if current.get(booting_serial) == "device" and _boot_completed(adb, booting_serial):
-                log(f"Emulator {name} booted ({booting_serial}).\n")
-                return booting_serial
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise WorkbenchError(f"Timed out after {timeout}s waiting for emulator {name} to boot.")
             time.sleep(min(2.0, remaining))
+            current = dict(_adb_devices(adb))
+            if current.get(booting_serial) == "device" and _boot_completed(adb, booting_serial):
+                log(f"Emulator {name} booted ({booting_serial}).\n")
+                return booting_serial
     existing = {serial for serial, _ in pre_devices}
 
     env = _sdk_env(root)
