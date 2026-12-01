@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import os
 import re
 import subprocess
+import threading
+import time
+from collections import deque
 from pathlib import Path
 
 from workbench import Log, WorkbenchError, java, setting
@@ -139,3 +143,161 @@ def create_tablet(log: Log, name: str = TABLET_NAME, api: int | None = 36,
                       encoding="utf-8")
     log(f"Tablet emulator ready: {name} ({package})\n")
     return folder
+
+
+def _adb_devices(adb: Path) -> list[tuple[str, str]]:
+    try:
+        result = subprocess.run(
+            [str(adb), "devices"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            creationflags=NO_WINDOW,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise WorkbenchError(f"Failed to query adb devices: {exc}") from exc
+    if result.returncode:
+        detail = (result.stderr or result.stdout or "").strip()
+        raise WorkbenchError(f"adb devices failed: {detail or f'exit code {result.returncode}'}")
+    entries: list[tuple[str, str]] = []
+    for raw_line in (result.stdout or "").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("*") or line.startswith("List of devices"):
+            continue
+        parts = line.split()
+        if len(parts) >= 2:
+            entries.append((parts[0], parts[1]))
+    return entries
+
+
+def _emu_avd_name(adb: Path, serial: str) -> str:
+    try:
+        result = subprocess.run(
+            [str(adb), "-s", serial, "emu", "avd", "name"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            creationflags=NO_WINDOW,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if result.returncode:
+        return ""
+    lines = [
+        line.strip()
+        for line in (result.stdout or "").splitlines()
+        if line.strip() and line.strip() != "OK"
+    ]
+    return lines[0] if lines else ""
+
+
+def _boot_completed(adb: Path, serial: str) -> bool:
+    try:
+        result = subprocess.run(
+            [str(adb), "-s", serial, "shell", "getprop", "sys.boot_completed"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            creationflags=NO_WINDOW,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and (result.stdout or "").strip() == "1"
+
+
+def boot(name: str = TABLET_NAME, log: Log = lambda _: None, timeout: int = 180) -> str:
+    """Return the serial of a booted emulator for `name`, launching it if needed."""
+    if not name or not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+        raise WorkbenchError("Use letters, digits, dot, dash or underscore in the emulator name.")
+    if timeout < 0:
+        raise WorkbenchError("Boot timeout must be non-negative.")
+
+    root = sdk_root()
+    adb = sdk_tool(root, "platform-tools/adb.exe")
+    emulator = sdk_tool(root, "emulator/emulator.exe")
+
+    pre_devices = _adb_devices(adb)
+    for serial, state in pre_devices:
+        if state == "device" and serial.startswith("emulator-"):
+            if _emu_avd_name(adb, serial) == name and _boot_completed(adb, serial):
+                log(f"Emulator {name} already booted ({serial}).\n")
+                return serial
+    existing = {serial for serial, _ in pre_devices}
+
+    env = dict(os.environ, ANDROID_HOME=str(root), ANDROID_SDK_ROOT=str(root))
+    configured_avd_home = setting("ANDROID_AVD_HOME")
+    if configured_avd_home:
+        env["ANDROID_AVD_HOME"] = configured_avd_home
+
+    command = [str(emulator), "-avd", name, "-no-snapshot-save"]
+    log(f"> {subprocess.list2cmdline(command)}\n")
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        creationflags=NO_WINDOW,
+    )
+
+    tail: deque[str] = deque(maxlen=100)
+    reader: threading.Thread | None = None
+    if isinstance(getattr(process, "stdout", None), io.IOBase):
+        def _drain() -> None:
+            assert process.stdout is not None
+            try:
+                for line in process.stdout:
+                    tail.append(line)
+            except OSError:
+                pass
+
+        reader = threading.Thread(target=_drain, daemon=True)
+        reader.start()
+
+    deadline = time.monotonic() + timeout
+    while True:
+        code = process.poll()
+        if code is not None:
+            if reader is not None:
+                reader.join(timeout=1.0)
+            output = "".join(tail).strip()
+            if output:
+                log(output + "\n")
+            raise WorkbenchError(f"Emulator {name} exited early with code {code}.")
+
+        current = _adb_devices(adb)
+        candidates = [
+            serial
+            for serial, state in current
+            if state == "device" and serial.startswith("emulator-") and serial not in existing
+        ]
+        if len(candidates) > 1:
+            named = [s for s in candidates if _emu_avd_name(adb, s) == name]
+            if named:
+                candidates = named
+
+        for serial in candidates:
+            if _boot_completed(adb, serial):
+                log(f"Emulator {name} booted ({serial}).\n")
+                return serial
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(2.0, remaining))
+
+    try:
+        if process.poll() is None:
+            process.terminate()
+    except OSError:
+        pass
+    raise WorkbenchError(f"Timed out after {timeout}s waiting for emulator {name} to boot.")
