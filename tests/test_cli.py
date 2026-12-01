@@ -30,6 +30,11 @@ class CliSmoke(unittest.TestCase):
         self.assertIn("apk-inspect", report["workflows"])
         self.assertIn("checks", report)
 
+    def test_help_lists_emulator_command(self):
+        result = run_cli("emulator", "--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("create-tablet", result.stdout)
+
 
 class WorkspaceMetadata(unittest.TestCase):
     def test_rejects_unknown_kind(self):
