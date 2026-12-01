@@ -10,9 +10,17 @@ import time
 import tkinter as tk
 from types import SimpleNamespace
 from pathlib import Path
+from urllib.request import urlopen
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
+import discovery
+import interview
+import project_memory
+import release
+import resolver
+import web
+import workbench
 from app import App, desktop_root
 from workbench import configured_file, java, pe_kind, run, tool_directory
 
@@ -283,9 +291,97 @@ def verify_dotnet(app, root, framework, native):
     assert direct.kind == "managed"
 
 
+def verify_web(root: Path | None = None) -> None:
+    """Verify the static web workflow end-to-end without requiring Playwright or a GUI."""
+    if root is None:
+        with tempfile.TemporaryDirectory(prefix="workbench-web-") as temporary:
+            verify_web(Path(temporary))
+        return
+
+    site = root / "static-site"
+    site.mkdir(parents=True, exist_ok=True)
+    (site / "index.html").write_text(
+        "<!doctype html><html><head><title>SecondBuild Web Check</title></head>"
+        "<body><h1>Hello SecondBuild</h1></body></html>\n",
+        encoding="utf-8",
+    )
+
+    ws_root = project_memory.new_project(root, "WebVerify", source=site)
+    interview.approve_full_view(ws_root, note="Approved for web verification")
+    ws = workbench.Workspace.load(ws_root)
+    artifact = workbench.build(ws, lambda text: print(text, end="", flush=True))
+    assert artifact.is_dir() and (artifact / "index.html").is_file(), artifact
+
+    with web.serve_static(artifact) as (base_url, _server):
+        with urlopen(base_url, timeout=10) as response:
+            assert response.status == 200, response.status
+            body = response.read().decode("utf-8")
+            assert "Hello SecondBuild" in body, body
+
+    rel_path = release.write_release(ws_root)
+    assert rel_path.is_file(), rel_path
+    rel_text = rel_path.read_text(encoding="utf-8")
+    assert "Pen latency: not measured" in rel_text, rel_text
+    print("Static web workflow, local server, and release summary verified.", flush=True)
+
+
+def verify_android_project(root: Path | None = None) -> None:
+    """Verify Gradle source classification, inspection, and versionCode bumping."""
+    if root is None:
+        with tempfile.TemporaryDirectory(prefix="workbench-gradle-") as temporary:
+            verify_android_project(Path(temporary))
+        return
+
+    project_dir = root / "gradle-fixture"
+    java_dir = project_dir / "app" / "src" / "main" / "java" / "local" / "workbench" / "gradleverify"
+    java_dir.mkdir(parents=True, exist_ok=True)
+    (project_dir / "settings.gradle").write_text("rootProject.name = 'GradleVerify'\n", encoding="utf-8")
+    gradle_file = project_dir / "app" / "build.gradle"
+    gradle_file.write_text(
+        "android {\n"
+        "    namespace 'local.workbench.gradleverify'\n"
+        "    defaultConfig {\n"
+        "        applicationId 'local.workbench.gradleverify'\n"
+        "        minSdk 26\n"
+        "        targetSdk 35\n"
+        "        versionCode 10\n"
+        "        versionName '1.0.0'\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (project_dir / "app" / "src" / "main" / "AndroidManifest.xml").write_text(
+        '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n'
+        '  <application>\n'
+        '    <activity android:name=".MainActivity" android:exported="true" />\n'
+        '  </application>\n'
+        '</manifest>\n',
+        encoding="utf-8",
+    )
+    (java_dir / "MainActivity.java").write_text(
+        "package local.workbench.gradleverify;\n"
+        "public class MainActivity extends android.app.Activity {}\n",
+        encoding="utf-8",
+    )
+
+    classified = resolver.classify(str(project_dir))
+    assert classified["type"] == "gradle_dir", classified
+
+    info = discovery.inspect_gradle_source(project_dir)
+    assert info["applicationId"] == "local.workbench.gradleverify", info
+    assert info["versionCode"] == 10, info
+    assert "MainActivity" in info["activities"], info
+
+    new_code = workbench.bump_version_code(gradle_file)
+    assert new_code == 11, new_code
+    updated = discovery.inspect_gradle_source(project_dir)
+    assert updated["versionCode"] == 11, updated
+    print("Android Gradle project classification, inspection, and versionCode bump verified.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("workflow", choices=["android", "dotnet", "native"])
+    parser.add_argument("workflow", choices=["android", "dotnet", "native", "web", "android-project"])
     parser.add_argument("--android-jar", type=Path)
     parser.add_argument("--adb", type=Path)
     parser.add_argument("--serial")
@@ -293,6 +389,14 @@ def main():
     args = parser.parse_args()
     if args.workflow == "android" and not all((args.android_jar, args.adb, args.serial)):
         parser.error("Android requires --android-jar, --adb and --serial.")
+    if args.workflow in ("web", "android-project"):
+        with tempfile.TemporaryDirectory(prefix="workbench-verification-") as temporary:
+            root = Path(temporary)
+            if args.workflow == "web":
+                verify_web(root)
+            else:
+                verify_android_project(root)
+        return
     window = desktop_root() if args.workflow == "android" else tk.Tk()
     window.withdraw()
     app = App(window)

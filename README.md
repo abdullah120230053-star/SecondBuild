@@ -101,6 +101,32 @@ Use absolute paths on your machine. The settings file is ignored by Git.
 
 </details>
 
+## Reference to working app workflow
+
+SecondBuild supports structured reference-to-working-app development following a 5-step loop:
+
+1. **One-input intake (`start`):** Start with an app name, Google Play link, APK path, local project folder, or website URL via `python secondbuild.py start "<input>" --output "<parent>" [--role reference|mine] [--project "<ws>"] [--offline]`.
+2. **Interview to Full View:** Read `project/discovery.md`, run `python secondbuild.py interview next "<ws>"` and record answers with `python secondbuild.py interview answer`.
+3. **Full View approval gate:** Run `python secondbuild.py fullview write "<ws>"` and obtain explicit approval via `python secondbuild.py fullview approve "<ws>"`.
+4. **Prototype riskiest interaction first & build loop:** Run `build "<ws>"`, `run "<ws>"`, `compare "<ws>"`, `perf "<ws>"`, and `release "<ws>"`. Use `baseline approve` to accept screens and `parity "<ws>"` to track feature coverage.
+5. **Honest reporting:** Always label results `emulator`, `physical`, or `browser`.
+
+### New CLI Commands
+
+- `start`: Initialize workspace from app name, link, APK, folder, or URL.
+- `interview next` / `interview answer`: Interactive requirements gathering.
+- `fullview write` / `fullview approve`: Generate and approve Full View specification.
+- `device list`: List connected ADB devices.
+- `emulator list` / `emulator boot` / `emulator create-tablet`: Manage Android AVDs.
+- `run`: Run Android scenarios against a build.
+- `compare`: Compare build screenshots against references and baselines.
+- `parity`: Track reference feature coverage in `project/parity.md`.
+- `baseline approve`: Approve a build screenshot as a visual baseline.
+- `perf`: Measure startup, frame, and memory metrics.
+- `sample generate`: Generate heavy test samples (EPUB / notebook).
+- `release`: Write release summaries.
+- `verify.py web` and `verify.py android-project`: Additional verification scripts.
+
 ## Command line
 
 ```powershell

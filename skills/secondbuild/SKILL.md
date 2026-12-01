@@ -17,9 +17,17 @@ Use the local Python CLI shown below. Select the exact input and output parent f
 ## Edits and builds
 
 1. Start a new progress run about the requested edit. Use the workspace from the review. Use `progress note "<journal>" "Short update"` for concrete findings, changed files, verification steps, and retries. For APKs, edit resources, manifest, or smali in `editable/`. Use `reference/` for reading Java-like JADX output.
-2. For .NET, use `inspect "<input>" --output "<parent folder>" --progress "<journal>"` and add `--companions "<folder>"` as needed. For native PE inspection, use `--native` and optionally `--native-function "<name or address>"`. Native inspection reports and pseudocode are reference material.
+2. For .NET, use `inspect "<input>" --output "<parent folder>--progress "<journal>"` and add `--companions "<folder>"` as needed. For native PE inspection, use `--native` and optionally `--native-function "<name or address>"`. Native inspection reports and pseudocode are reference material.
 3. For rebuildable inputs, run `build "<workspace>" --progress "<journal>"`. Verify the behavior on a selected test emulator or by running the rebuilt test app when requested. Identify any requested feature that requires an independent service.
 4. End with `progress finish "<journal>" completed|failed|stopped "<result and what remains>"`, using one state. Use `progress view "<journal>"` to reopen a window.
+
+## Reference to working app workflow
+
+1. **One-input intake (`start`):** User can send only an app name, Google Play link, APK path, local project folder, or website URL. Run `start "<input>" --output "<parent>" [--role reference|mine] [--project "<ws>"] [--offline]` (if user provides an app name without a file, search Google Play and confirm the package; check local PC / connected device before treating code as unavailable; never download from third-party APK mirrors; never bypass logins or CAPTCHAs on websites).
+2. **Interview to Full View:** Read `project/discovery.md`, then use `interview next "<ws>"` and ask the user **one question at a time** (multiple choice where possible), saving answers with `interview answer`. Cover Codex's 4 early evidence items (annotated current/target screenshots with device/orientation, short interaction recordings, target device + representative sample files, and cross-screen rules).
+3. **Full View approval gate:** Run `fullview write "<ws>"` and get explicit user approval before writing code or building (`fullview approve "<ws>"`).
+4. **Prototype riskiest interaction first & build loop:** Prototype the riskiest interaction first with a replay scenario, then run `build "<ws>"` -> `run "<ws>" [--device SERIAL] [--offline] [--matrix]` -> `compare "<ws>"` -> `perf "<ws>"` -> `release "<ws>"`. Use `baseline approve` when the user accepts a screen, and `parity "<ws>"` to track reference feature coverage.
+5. **Honest reporting:** Always label results `emulator`, `physical`, or `browser`. Never present emulator numbers as physical-device results. Always report pen latency as `not measured` unless the user measures it externally.
 
 ## Project memory
 
