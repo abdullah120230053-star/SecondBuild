@@ -129,7 +129,7 @@ def show(path: Path):
 
     buttons = {}
     for key, label in (("report", "Open APK report"), ("workspace", "Open workspace"),
-                       ("artifact", "Open build output")):
+                       ("artifact", "Open build output"), ("comparison", "Open comparison")):
         button = ttk.Button(links, text=label, state="disabled",
                             command=lambda item=key: open_location(item))
         button.pack(side="left", padx=(0, 6))
@@ -184,12 +184,17 @@ def show(path: Path):
                 status.set("Running")
             elif kind == "finish":
                 finished = True
-                status.set(event["state"])
+                summary = event.get("summary")
+                status.set(f"{event['state']} · {summary}" if summary else event["state"])
                 bar.stop()
             elif not finished:
-                status.set(message)
+                if kind == "operation" and event.get("summary"):
+                    state = event.get("state")
+                    status.set(f"{state} · {event['summary']}" if state else str(event["summary"]))
+                else:
+                    status.set(message)
             if kind == "operation" and event.get("state") == "running":
-                for key in ("artifact",) if event.get("operation") == "build" else buttons:
+                for key in ("artifact", "comparison") if event.get("operation") == "build" else buttons:
                     paths.pop(key, None)
                     buttons[key].configure(state="disabled")
             for key, button in buttons.items():
