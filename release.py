@@ -118,6 +118,8 @@ def _normalize_req_status(value: Any) -> str:
         return "passed"
     if text in {"fail", "failed", "error"}:
         return "failed"
+    if text == "partial":
+        return "partial"
     return "not-run"
 
 
@@ -129,7 +131,7 @@ def _merge_requirement_statuses(
     for req in requirements:
         req_id = req.get("id")
         if req_id:
-            status_by_id[str(req_id)] = _normalize_req_status(req.get("status"))
+            status_by_id[str(req_id)] = "not-run"
 
     def apply_req_node(node: Any) -> None:
         if isinstance(node, dict):
@@ -153,21 +155,23 @@ def _merge_requirement_statuses(
             return
         if not isinstance(node, dict):
             return
+        for key in ("runs", "results"):
+            if isinstance(node.get(key), list):
+                inspect_results(node[key])
         if "requirements" in node:
             apply_req_node(node["requirements"])
+        if "updated_requirements" in node:
+            apply_req_node(node["updated_requirements"])
         req_id = node.get("requirement_id") or node.get("req_id")
         if req_id:
             raw_status = node.get("status")
             if raw_status is None and "passed" in node:
                 raw_status = node["passed"]
             status_by_id[str(req_id)] = _normalize_req_status(raw_status)
-        for key in ("runs", "results"):
-            if isinstance(node.get(key), list):
-                inspect_results(node[key])
 
     inspect_results(results_data)
 
-    counts = {"passed": 0, "failed": 0, "not-run": 0}
+    counts = {"passed": 0, "failed": 0, "partial": 0, "not-run": 0}
     if status_by_id:
         for status in status_by_id.values():
             counts[status] += 1
@@ -355,9 +359,10 @@ def write_release(
 
     version_summary = _format_version(resolved_build_dir, build_info if isinstance(build_info, dict) else None)
     kind_label = build_info.get("kind", "unknown") if isinstance(build_info, dict) else "unknown"
+    has_pen_latency = isinstance(pen_latency, str) and bool(pen_latency.strip())
     latency_text = (
         f"Pen latency: {pen_latency.strip()}"
-        if isinstance(pen_latency, str) and pen_latency.strip()
+        if has_pen_latency
         else "Pen latency: not measured"
     )
 
@@ -397,13 +402,14 @@ def write_release(
         f"- **total:** {total_reqs}",
         f"- **passed:** {counts['passed']}",
         f"- **failed:** {counts['failed']}",
+        f"- **partial:** {counts['partial']}",
         f"- **not-run:** {counts['not-run']}",
     ])
     if requirements:
         lines.append("")
         for req in requirements:
             req_id = str(req.get("id", ""))
-            req_status = status_by_id.get(req_id, _normalize_req_status(req.get("status")))
+            req_status = status_by_id.get(req_id, "not-run")
             lines.append(
                 f"- `{req_id}` ({req.get('screen', '')}): **{req_status}** — {req.get('then', '')}"
             )
@@ -414,6 +420,28 @@ def write_release(
         "",
         f"- {latency_text}",
         *_format_perf_lines(perf_data),
+    ])
+
+    gaps: list[str] = []
+    for req in requirements:
+        req_id = str(req.get("id", ""))
+        req_status = status_by_id.get(req_id, "not-run")
+        if req_status in {"not-run", "failed", "partial"}:
+            gaps.append(
+                f"- Requirement `{req_id}` ({req.get('screen', '')}): **{req_status}** — {req.get('then', '')}"
+            )
+    if not (resolved_build_dir / "compare" / "compare.json").is_file():
+        gaps.append("- Visual comparison missing (`compare/compare.json` not found).")
+    if perf_data is None:
+        gaps.append("- Performance metrics missing (`perf.json` not found).")
+    if not has_pen_latency:
+        gaps.append("- Pen latency: not measured")
+
+    lines.extend([
+        "",
+        "## Known Gaps",
+        "",
+        *(gaps if gaps else ["- None."]),
         "",
     ])
 

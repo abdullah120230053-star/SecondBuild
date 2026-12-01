@@ -446,7 +446,13 @@ def build_dotnet(workspace: Workspace, scratch: Path, log: Log) -> Path:
 _GRADLE_VERSION_TOKEN = re.compile(
     r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\''
     r'|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*.*?\*/'
-    r'|(\bversionCode\b(?:\s*=\s*|\s*\(\s*|\s+))(\d+)\b',
+    r'|(\bversionCode\b(?:\s*\.\s*set\s*\(\s*|\s*=\s*|\s*\(\s*|\s+))(\d+)\b',
+    re.DOTALL,
+)
+_GRADLE_VERSION_NAME_TOKEN = re.compile(
+    r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\''
+    r'|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*.*?\*/'
+    r'|(\bversionName\b(?:\s*\.\s*set\s*\(\s*|\s*=\s*|\s*\(\s*|\s+))(["\'])((?:\\.|(?!\2)[^\\\r\n])*)\2',
     re.DOTALL,
 )
 
@@ -456,6 +462,25 @@ def _read_version_code(text: str) -> int | None:
         if match.group(1) is not None:
             return int(match.group(2))
     return None
+
+
+def _read_version_name(text: str) -> str | None:
+    for match in _GRADLE_VERSION_NAME_TOKEN.finditer(text):
+        if match.group(1) is not None:
+            value = match.group(3).strip()
+            if value:
+                return value
+    return None
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _app_gradle_file(source: Path) -> Path | None:
@@ -499,13 +524,7 @@ def bump_version_code(gradle_file: Path) -> int:
     updated = _GRADLE_VERSION_TOKEN.sub(replace, text)
     if new_code is None:
         raise WorkbenchError(f"No integer versionCode found in {path}.")
-    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-    try:
-        with temporary.open("w", encoding="utf-8", newline="") as handle:
-            handle.write(updated)
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    _write_text_atomic(path, updated)
     return new_code
 
 
@@ -533,43 +552,55 @@ def build_gradle(workspace: Workspace, source: Path, scratch: Path, log: Log,
         raise WorkbenchError(f"Gradle wrapper not found: {gradlew}")
 
     gradle_file = _app_gradle_file(source_root)
+    original_gradle_text: str | None = None
+    version_name: str | None = None
     if bump:
         if gradle_file is None:
             raise WorkbenchError(
                 f"Missing app/build.gradle or app/build.gradle.kts in {source_root}."
             )
+        with gradle_file.open("r", encoding="utf-8", newline="") as handle:
+            original_gradle_text = handle.read()
+        version_name = _read_version_name(original_gradle_text)
         version_code: int | None = bump_version_code(gradle_file)
     elif gradle_file is not None:
-        version_code = _read_version_code(gradle_file.read_text(encoding="utf-8"))
+        gradle_text = gradle_file.read_text(encoding="utf-8")
+        version_code = _read_version_code(gradle_text)
+        version_name = _read_version_name(gradle_text)
     else:
         version_code = None
 
-    env = dict(os.environ)
-    env["JAVA_HOME"] = str(Path(java("java")).parent.parent)
-    sdk = setting("ANDROID_HOME") or setting("ANDROID_SDK_ROOT")
-    if sdk:
-        env["ANDROID_HOME"] = sdk
-        env["ANDROID_SDK_ROOT"] = sdk
+    try:
+        env = dict(os.environ)
+        env["JAVA_HOME"] = str(Path(java("java")).parent.parent)
+        sdk = setting("ANDROID_HOME") or setting("ANDROID_SDK_ROOT")
+        if sdk:
+            env["ANDROID_HOME"] = sdk
+            env["ANDROID_SDK_ROOT"] = sdk
 
-    run([str(gradlew), ":app:assembleDebug", ":app:lintDebug"], log, source_root, env=env)
+        run([str(gradlew), ":app:assembleDebug", ":app:lintDebug"], log, source_root, env=env)
 
-    debug_dir = source_root / "app" / "build" / "outputs" / "apk" / "debug"
-    apks = (
-        sorted(
-            (path for path in debug_dir.glob("*.apk") if path.is_file()),
-            key=lambda path: (path.stat().st_mtime, path.name == "app-debug.apk", path.name),
-            reverse=True,
+        debug_dir = source_root / "app" / "build" / "outputs" / "apk" / "debug"
+        apks = (
+            sorted(
+                (path for path in debug_dir.glob("*.apk") if path.is_file()),
+                key=lambda path: (path.stat().st_mtime, path.name == "app-debug.apk", path.name),
+                reverse=True,
+            )
+            if debug_dir.is_dir()
+            else []
         )
-        if debug_dir.is_dir()
-        else []
-    )
-    if not apks:
-        raise WorkbenchError(f"Gradle build finished, but no debug APK was found in {debug_dir}.")
-    apk = apks[0]
-    scratch_dir.mkdir(parents=True, exist_ok=True)
-    copied = scratch_dir / apk.name
-    shutil.copy2(apk, copied)
-    return copied, {"kind": "gradle", "version_code": version_code}
+        if not apks:
+            raise WorkbenchError(f"Gradle build finished, but no debug APK was found in {debug_dir}.")
+        apk = apks[0]
+        scratch_dir.mkdir(parents=True, exist_ok=True)
+        copied = scratch_dir / apk.name
+        shutil.copy2(apk, copied)
+    except BaseException:
+        if original_gradle_text is not None and gradle_file is not None:
+            _write_text_atomic(gradle_file, original_gradle_text)
+        raise
+    return copied, {"kind": "gradle", "version_code": version_code, "version_name": version_name}
 
 
 def _build_project(workspace: Workspace, log: Log, *, force: bool, bump: bool) -> Path:

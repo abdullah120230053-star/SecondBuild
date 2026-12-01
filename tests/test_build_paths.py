@@ -95,6 +95,26 @@ class BumpVersionCode(unittest.TestCase):
             self.assertIn("versionCode = 23", text)
             self.assertNotIn("versionCode = 22", text)
 
+    def test_bumps_kotlin_dsl_version_code_property_set_syntax(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            kts_file = Path(temporary) / "build.gradle.kts"
+            kts_file.write_text(
+                '// versionCode.set(99)\n'
+                'android {\n'
+                '    defaultConfig {\n'
+                '        versionCode.set(22)\n'
+                '        versionName.set("2.1.0")\n'
+                '    }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            updated_code = bump_version_code(kts_file)
+            self.assertEqual(updated_code, 23)
+            text = kts_file.read_text(encoding="utf-8")
+            self.assertIn("// versionCode.set(99)\n", text)
+            self.assertIn("versionCode.set(23)", text)
+            self.assertNotIn("versionCode.set(22)", text)
+
     def test_raises_when_missing_file_or_missing_version_code(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -250,6 +270,7 @@ class GradleBuildMockedAndRelease(unittest.TestCase):
             self.assertEqual(build_json["build"], 1)
             self.assertEqual(build_json["kind"], "gradle")
             self.assertEqual(build_json["version_code"], 23)
+            self.assertEqual(build_json["version_name"], "1.0")
             self.assertEqual(build_json["artifact"], str(artifact))
 
             # Build with bump=False should not increment versionCode again
@@ -287,6 +308,7 @@ class GradleBuildMockedAndRelease(unittest.TestCase):
 
             self.assertIn(expected_sha256, text)
             self.assertIn("Pen latency: not measured", text)
+            self.assertIn("versionName 1.0", text)
             self.assertIn("versionCode 23", text)
             self.assertIn("emulator", text)
             self.assertIn("Pixel Tablet", text)
@@ -296,6 +318,8 @@ class GradleBuildMockedAndRelease(unittest.TestCase):
             self.assertIn("**failed:** 0", text)
             self.assertIn("**not-run:** 1", text)
             self.assertIn(req_not_run["id"], text)
+            self.assertIn("## Known Gaps", text)
+            self.assertIn("compare/compare.json", text)
 
             explicit_path = release.write_release(ws_root, build_dir, pen_latency="14.2 ms (high-speed camera)")
             explicit_text = explicit_path.read_text(encoding="utf-8")
@@ -310,6 +334,138 @@ class GradleBuildMockedAndRelease(unittest.TestCase):
             ws = Workspace(root, "project")
             with self.assertRaises(WorkbenchError):
                 build_gradle(ws, source, root / "scratch", lambda _text: None)
+
+    def test_build_gradle_restores_version_code_on_failure_or_missing_apk(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            source = root / "RollbackGradle"
+            (source / "app").mkdir(parents=True)
+            (source / "settings.gradle.kts").write_text('rootProject.name = "RollbackGradle"\n', encoding="utf-8")
+            (source / "gradlew.bat").write_text("@echo off\r\n", encoding="utf-8")
+            gradle_file = source / "app" / "build.gradle.kts"
+            original_content = (
+                "android {\r\n"
+                "    defaultConfig {\r\n"
+                "        versionCode.set(22)\r\n"
+                '        versionName.set("2.4.0")\r\n'
+                "    }\r\n"
+                "}\r\n"
+            )
+            with gradle_file.open("w", encoding="utf-8", newline="") as handle:
+                handle.write(original_content)
+
+            ws = Workspace(root, "project")
+            fake_java = root / "jdk" / "bin" / "java.exe"
+            fake_java.parent.mkdir(parents=True)
+            fake_java.write_bytes(b"exe")
+
+            def failing_run(*args, **kwargs):
+                self.assertIn("versionCode.set(23)", gradle_file.read_text(encoding="utf-8"))
+                raise WorkbenchError("Gradle assembleDebug failed")
+
+            with patch.object(workbench, "java", return_value=str(fake_java)), \
+                 patch.object(workbench, "setting", return_value=None), \
+                 patch.object(workbench, "run", side_effect=failing_run):
+                with self.assertRaises(WorkbenchError):
+                    build_gradle(ws, source, root / "scratch1", lambda _text: None)
+
+            with gradle_file.open("r", encoding="utf-8", newline="") as handle:
+                self.assertEqual(handle.read(), original_content)
+
+            def no_apk_run(*args, **kwargs):
+                return 0
+
+            with patch.object(workbench, "java", return_value=str(fake_java)), \
+                 patch.object(workbench, "setting", return_value=None), \
+                 patch.object(workbench, "run", side_effect=no_apk_run):
+                with self.assertRaises(WorkbenchError):
+                    build_gradle(ws, source, root / "scratch2", lambda _text: None)
+
+            with gradle_file.open("r", encoding="utf-8", newline="") as handle:
+                self.assertEqual(handle.read(), original_content)
+
+    def test_release_isolates_builds_reads_updated_requirements_and_reports_known_gaps(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            ws = memory.new_project(root, "ReleaseIsolation")
+            req_a = memory.add_requirement(ws, "Notes", "open", "draw", "ink shows", devices=("emulator", "physical"))
+            req_b = memory.add_requirement(ws, "Library", "open", "tap", "opens note", devices=("emulator",))
+            req_c = memory.add_requirement(ws, "Export", "tap", "save", "writes pdf", devices=("emulator",))
+
+            # Simulate stale statuses recorded into project/requirements.json by build-0001.
+            req_path = ws / memory.PROJECT / memory.REQUIREMENTS
+            reqs = memory.read_list(req_path)
+            reqs[0]["status"] = "passed"
+            reqs[1]["status"] = "failed"
+            reqs[2]["status"] = "passed"
+            memory.write_list(req_path, reqs)
+
+            build1 = ws / "builds" / "build-0001"
+            build2 = ws / "builds" / "build-0002"
+            build1.mkdir(parents=True)
+            build2.mkdir(parents=True)
+            (build1 / "index.html").write_text("<h1>v1</h1>", encoding="utf-8")
+            (build2 / "index.html").write_text("<h1>v2</h1>", encoding="utf-8")
+
+            # build-0002 has no results.json -> must NOT inherit stale passed/failed from project/requirements.json.
+            rel2 = release.write_release(ws, build2)
+            text2 = rel2.read_text(encoding="utf-8")
+            self.assertIn("**passed:** 0", text2)
+            self.assertIn("**failed:** 0", text2)
+            self.assertIn("**partial:** 0", text2)
+            self.assertIn("**not-run:** 3", text2)
+            self.assertIn("## Known Gaps", text2)
+            self.assertIn(req_a["id"], text2)
+            self.assertIn("perf.json", text2)
+            self.assertIn("compare/compare.json", text2)
+            self.assertIn("Pen latency: not measured", text2)
+
+            # build-0001 records updated_requirements (partial, failed, passed) + compare.json + perf.json.
+            (build1 / "results.json").write_text(
+                json.dumps({
+                    "runs": [{"label": "emulator", "passed": True}],
+                    "updated_requirements": [
+                        {"id": req_a["id"], "status": "partial"},
+                        {"id": req_b["id"], "status": "failed"},
+                        {"id": req_c["id"], "status": "passed"},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            (build1 / "compare").mkdir()
+            (build1 / "compare" / "compare.json").write_text(json.dumps({"pairs": []}), encoding="utf-8")
+            (build1 / "perf.json").write_text(json.dumps({"startup_ms": 300}), encoding="utf-8")
+
+            rel1 = release.write_release(ws, build1)
+            text1 = rel1.read_text(encoding="utf-8")
+            self.assertIn("**passed:** 1", text1)
+            self.assertIn("**failed:** 1", text1)
+            self.assertIn("**partial:** 1", text1)
+            self.assertIn("**not-run:** 0", text1)
+            gaps_section = text1.split("## Known Gaps", 1)[1]
+            self.assertIn(req_a["id"], gaps_section)
+            self.assertIn(req_b["id"], gaps_section)
+            self.assertNotIn(req_c["id"], gaps_section)
+            self.assertNotIn("compare/compare.json", gaps_section)
+            self.assertNotIn("perf.json", gaps_section)
+            self.assertIn("Pen latency: not measured", gaps_section)
+
+            # When all requirements pass and compare/perf/pen_latency are present, Known Gaps says None.
+            (build1 / "results.json").write_text(
+                json.dumps({
+                    "updated_requirements": [
+                        {"id": req_a["id"], "status": "passed"},
+                        {"id": req_b["id"], "status": "passed"},
+                        {"id": req_c["id"], "status": "passed"},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            rel_clean = release.write_release(ws, build1, pen_latency="11.5 ms")
+            clean_text = rel_clean.read_text(encoding="utf-8")
+            self.assertNotIn("Pen latency: not measured", clean_text)
+            clean_gaps = clean_text.split("## Known Gaps", 1)[1]
+            self.assertIn("- None.", clean_gaps)
 
 
 if __name__ == "__main__":

@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import io
 import json
+import os
+import re
 import shutil
+import socket
+import subprocess
 import threading
+import time
+from collections import deque
 from contextlib import contextmanager
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -319,6 +326,138 @@ def serve_static(folder: Path, port: int = 0):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def _latest_web_build(ws_root: Path) -> Path | None:
+    builds_dir = ws_root / "builds"
+    if not builds_dir.is_dir():
+        return None
+    candidates = [path for path in builds_dir.glob("build-*") if path.is_dir()]
+    if not candidates:
+        return None
+
+    def sort_key(path: Path) -> tuple[int, int, float, str]:
+        match = re.fullmatch(r"build-(\d+)", path.name)
+        if match:
+            return (1, int(match.group(1)), path.stat().st_mtime, path.name)
+        return (0, 0, path.stat().st_mtime, path.name)
+
+    return max(candidates, key=sort_key).resolve()
+
+
+def _pick_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _resolve_preview_source(workspace: Path) -> tuple[Path | None, Path]:
+    root = Path(workspace).resolve()
+    ws_file = root / "workspace.json"
+    if ws_file.is_file():
+        try:
+            ws_info = json.loads(ws_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise WorkbenchError(f"Invalid workspace.json in {root}: {exc}") from exc
+        if not isinstance(ws_info, dict):
+            raise WorkbenchError(f"workspace.json in {root} must contain a JSON object.")
+        source_raw = str(ws_info.get("source") or "").strip()
+        if not source_raw:
+            raise WorkbenchError(f"Workspace {root} has no linked source folder.")
+        return root, Path(source_raw).resolve()
+    return None, root
+
+
+@contextmanager
+def preview(workspace: Path, *, port: int = 0, timeout: float = 15.0):
+    """Serve a web workspace or source folder (static or npm preview/dev) and yield its URL."""
+    ws_root, source = _resolve_preview_source(workspace)
+    info = detect_web_project(source)
+    scripts = info.get("scripts") or {}
+
+    script_name = "preview" if "preview" in scripts else ("dev" if "dev" in scripts else None)
+    if info["mode"] == "static" or script_name is None:
+        target = (_latest_web_build(ws_root) if ws_root is not None else None) or source
+        with serve_static(target, port=port) as (url, _server):
+            yield url
+        return
+
+    npm = shutil.which("npm.cmd") or shutil.which("npm")
+    if not npm:
+        raise WorkbenchError("npm was not found on PATH. Install Node.js to preview web projects.")
+
+    chosen_port = int(port) if port and int(port) > 0 else _pick_free_port()
+    env = dict(os.environ, PORT=str(chosen_port))
+    command = [npm, "run", script_name, "--", "--port", str(chosen_port)]
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    process = subprocess.Popen(
+        command,
+        cwd=source,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        creationflags=flags,
+    )
+
+    tail: deque[str] = deque(maxlen=50)
+    reader: threading.Thread | None = None
+    if isinstance(getattr(process, "stdout", None), io.IOBase):
+        def _drain() -> None:
+            assert process.stdout is not None
+            try:
+                for line in process.stdout:
+                    tail.append(line)
+            except OSError:
+                pass
+
+        reader = threading.Thread(target=_drain, daemon=True)
+        reader.start()
+
+    try:
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            code = process.poll()
+            if code is not None:
+                if reader is not None:
+                    reader.join(timeout=1.0)
+                detail = "".join(tail).strip()
+                suffix = f": {detail}" if detail else ""
+                raise WorkbenchError(
+                    f"Web preview server ('npm run {script_name}') exited early with code {code}{suffix}"
+                )
+            try:
+                with socket.create_connection(("127.0.0.1", chosen_port), timeout=0.5):
+                    break
+            except OSError:
+                pass
+            if time.monotonic() >= deadline:
+                raise WorkbenchError(
+                    f"Timed out after {timeout}s waiting for web preview on 127.0.0.1:{chosen_port}."
+                )
+            time.sleep(0.1)
+
+        yield f"http://127.0.0.1:{chosen_port}/"
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            wait_fn = getattr(process, "wait", None)
+            if callable(wait_fn):
+                try:
+                    wait_fn(timeout=5)
+                except subprocess.TimeoutExpired:
+                    kill_fn = getattr(process, "kill", None)
+                    if callable(kill_fn):
+                        kill_fn()
+                        try:
+                            wait_fn(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            pass
+                except OSError:
+                    pass
 
 
 def _normalize_url(url: str) -> str:

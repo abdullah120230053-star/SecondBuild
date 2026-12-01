@@ -1,9 +1,12 @@
 import json
+import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.request import urlopen
 
 import devices
 import emulators
@@ -583,6 +586,382 @@ class ReplayAndRunWorkspaceTests(unittest.TestCase):
                 "emulator-tablet-landscape-emulator-5556",
                 "emulator-tablet-portrait-emulator-5556",
             ])
+
+    def test_latest_build_dir_sorts_numerically_before_mtime(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ws = Path(temporary)
+            b1 = ws / "builds" / "build-0001"
+            b2 = ws / "builds" / "build-0002"
+            b_hex = ws / "builds" / "build-deadbeef"
+            b1.mkdir(parents=True)
+            b2.mkdir(parents=True)
+            b_hex.mkdir(parents=True)
+            # Make build-0001 and build-deadbeef newer than build-0002.
+            os.utime(b2, (1000, 1000))
+            os.utime(b1, (2000, 2000))
+            os.utime(b_hex, (3000, 3000))
+            self.assertEqual(scenarios._latest_build_dir(ws), b2.resolve())
+
+    def test_audit_accessibility_flags_missing_label_and_tiny_touch_target(self):
+        xml = (
+            "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>"
+            "<hierarchy rotation='0'>"
+            "<node index='0' clickable='true' text='' content-desc='' bounds='[0,0][120,120]' />"
+            "<node index='1' clickable='true' text='Tiny' content-desc='' bounds='[0,0][60,60]' />"
+            "<node index='2' clickable='true' text='' content-desc='Pen Tool' bounds='[0,0][100,100]' />"
+            "<node index='3' clickable='false' text='' content-desc='' bounds='[0,0][10,10]' />"
+            "</hierarchy>"
+        )
+        issues_320 = scenarios.audit_accessibility(xml, density_dpi=320)
+        self.assertEqual(len(issues_320), 2)
+        self.assertEqual(issues_320[0]["issue"], "missing_label")
+        self.assertEqual(issues_320[1]["issue"], "tiny_touch_target")
+        self.assertEqual(issues_320[1]["min_target_px"], 96)
+
+        issues_160 = scenarios.audit_accessibility(xml, density_dpi=160)
+        self.assertEqual([item["issue"] for item in issues_160], ["missing_label"])
+
+    def test_replay_android_normalizes_activities_saves_dumps_rotation_screenrecord_and_recovers_on_error(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            adb = _fake_adb(root)
+            out_ok = root / "out-ok"
+            recorded_ok = []
+            pulled_files = []
+
+            class FakeRecordProc:
+                def __init__(self):
+                    self.running = True
+
+                def poll(self):
+                    return None if self.running else 0
+
+                def wait(self, timeout=None):
+                    return 0
+
+                def terminate(self):
+                    self.running = False
+
+            rec_proc = FakeRecordProc()
+
+            def fake_popen(cmd, **kwargs):
+                self.assertIn("screenrecord", cmd)
+                return rec_proc
+
+            def fake_run_ok(cmd, **kwargs):
+                args = cmd[1:]
+                recorded_ok.append(args)
+                if args == ["-s", "emulator-5554", "shell", "settings", "get", "system", "accelerometer_rotation"]:
+                    return SimpleNamespace(returncode=0, stdout="1\n", stderr="")
+                if args == ["-s", "emulator-5554", "shell", "settings", "get", "system", "user_rotation"]:
+                    return SimpleNamespace(returncode=0, stdout="0\n", stderr="")
+                if args == ["-s", "emulator-5554", "shell", "pkill", "-INT", "screenrecord"]:
+                    rec_proc.running = False
+                    return SimpleNamespace(returncode=0, stdout="", stderr="")
+                if len(args) >= 4 and args[:3] == ["-s", "emulator-5554", "pull"]:
+                    dest_file = Path(args[4])
+                    dest_file.write_bytes(b"MP4DATA")
+                    pulled_files.append(dest_file)
+                    return SimpleNamespace(returncode=0, stdout="", stderr="")
+                if args == ["-s", "emulator-5554", "exec-out", "uiautomator", "dump", "/dev/tty"]:
+                    a11y_xml = (
+                        "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>"
+                        "<hierarchy rotation='0'>"
+                        "<node index='0' clickable='true' text='' content-desc='' bounds='[0,0][50,50]' />"
+                        "</hierarchy>"
+                    )
+                    return SimpleNamespace(returncode=0, stdout=a11y_xml, stderr="")
+                if args == ["-s", "emulator-5554", "logcat", "-d"]:
+                    return SimpleNamespace(returncode=0, stdout="I/App(1): clean\n", stderr="")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            scenario_ok = {
+                "name": "Rotation and Launch",
+                "screen": "Note",
+                "steps": [
+                    {"action": "launch", "activity": "ui.NoteActivity"},
+                    {"action": "launch", "activity": "com.starrnote.app.ui.EditorActivity"},
+                    {"action": "launch", "activity": "SettingsActivity"},
+                    {"action": "rotate", "orientation": "landscape"},
+                ],
+            }
+            with patch("scenarios.devices.adb_executable", return_value=adb), \
+                 patch("scenarios.subprocess.Popen", side_effect=fake_popen), \
+                 patch("scenarios.subprocess.run", side_effect=fake_run_ok):
+                res = scenarios.replay_android("emulator-5554", "com.starrnote.app", scenario_ok, out_ok)
+
+            self.assertTrue(res["passed"])
+            self.assertIn(["-s", "emulator-5554", "shell", "am", "start", "-W", "-n", "com.starrnote.app/.ui.NoteActivity"], recorded_ok)
+            self.assertIn(["-s", "emulator-5554", "shell", "am", "start", "-W", "-n", "com.starrnote.app/com.starrnote.app.ui.EditorActivity"], recorded_ok)
+            self.assertIn(["-s", "emulator-5554", "shell", "am", "start", "-W", "-n", "com.starrnote.app/.SettingsActivity"], recorded_ok)
+            self.assertIn(["-s", "emulator-5554", "shell", "settings", "put", "system", "user_rotation", "0"], recorded_ok)
+            self.assertIn(["-s", "emulator-5554", "shell", "settings", "put", "system", "accelerometer_rotation", "1"], recorded_ok)
+            self.assertTrue((out_ok / "ui-dump.xml").is_file())
+            self.assertTrue((out_ok / "accessibility.json").is_file())
+            a11y = json.loads((out_ok / "accessibility.json").read_text(encoding="utf-8"))
+            self.assertEqual(a11y["issue_count"], 2)
+            self.assertTrue((out_ok / "screenrecord.mp4").is_file())
+            self.assertEqual(res["screenrecord"], str((out_ok / "screenrecord.mp4").resolve()))
+
+            # Now test failure inside step (and inside svc data disable) still restores wifi/data, rotation, and captures logcat!
+            out_err = root / "out-err"
+            recorded_err = []
+
+            def fake_run_err(cmd, **kwargs):
+                args = cmd[1:]
+                recorded_err.append(args)
+                if args == ["-s", "emulator-5554", "shell", "settings", "get", "system", "accelerometer_rotation"]:
+                    return SimpleNamespace(returncode=0, stdout="1\n", stderr="")
+                if args == ["-s", "emulator-5554", "shell", "settings", "get", "system", "user_rotation"]:
+                    return SimpleNamespace(returncode=0, stdout="0\n", stderr="")
+                if args == ["-s", "emulator-5554", "exec-out", "uiautomator", "dump", "/dev/tty"]:
+                    return SimpleNamespace(returncode=0, stdout=UI_XML, stderr="")
+                if args == ["-s", "emulator-5554", "logcat", "-d"]:
+                    return SimpleNamespace(returncode=0, stdout="E/AndroidRuntime(1): FATAL EXCEPTION: main\nProcess: com.starrnote.app, PID: 1\n", stderr="")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            scenario_err = {
+                "name": "Tap Failure",
+                "screen": "Note",
+                "steps": [
+                    {"action": "rotate", "orientation": "landscape"},
+                    {"action": "tap", "text": "NonExistentButton"},
+                ],
+            }
+            with patch("scenarios.devices.adb_executable", return_value=adb), \
+                 patch("scenarios.subprocess.Popen", side_effect=OSError("no screenrecord")), \
+                 patch("scenarios.subprocess.run", side_effect=fake_run_err):
+                with self.assertRaises(WorkbenchError):
+                    scenarios.replay_android("emulator-5554", "com.starrnote.app", scenario_err, out_err, offline=True)
+
+            self.assertTrue((out_err / "logcat.txt").is_file())
+            self.assertIn("FATAL EXCEPTION", (out_err / "logcat.txt").read_text(encoding="utf-8"))
+            self.assertIn(["-s", "emulator-5554", "shell", "svc", "wifi", "enable"], recorded_err)
+            self.assertIn(["-s", "emulator-5554", "shell", "svc", "data", "enable"], recorded_err)
+            self.assertIn(["-s", "emulator-5554", "shell", "settings", "put", "system", "accelerometer_rotation", "1"], recorded_err)
+
+    def test_run_workspace_continues_on_scenario_error_and_marks_partial_multi_device_reqs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            adb = _fake_adb(root)
+            ws = memory.new_project(root, "PartialAndError")
+            req_multi = memory.add_requirement(
+                ws, "Notes", "open", "draw", "ink appears",
+                devices=("emulator", "physical"), scenario="02-passes",
+            )
+            req_broken = memory.add_requirement(
+                ws, "Notes", "open", "tap", "never runs",
+                devices=("emulator",), scenario="01-broken",
+            )
+            scenarios_dir = ws / "project" / "scenarios"
+            scenarios_dir.mkdir(parents=True)
+            (scenarios_dir / "01-broken.json").write_text(
+                json.dumps({
+                    "name": "01-broken",
+                    "screen": "Notes",
+                    "package": "com.example.app",
+                    "steps": [{"action": "tap", "text": "MissingButton"}],
+                }),
+                encoding="utf-8",
+            )
+            (scenarios_dir / "02-passes.json").write_text(
+                json.dumps({
+                    "name": "02-passes",
+                    "screen": "Notes",
+                    "package": "com.example.app",
+                    "steps": [{"action": "assert_text", "text": "StarrNote Canvas"}],
+                }),
+                encoding="utf-8",
+            )
+            build_dir = ws / "builds" / "build-0001"
+            build_dir.mkdir(parents=True)
+
+            def fake_run(cmd, **kwargs):
+                args = cmd[1:]
+                if args == ["-s", "emulator-5554", "exec-out", "uiautomator", "dump", "/dev/tty"]:
+                    return SimpleNamespace(returncode=0, stdout=UI_XML, stderr="")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with patch("scenarios.devices.adb_executable", return_value=adb), \
+                 patch("scenarios.devices.list_devices", return_value=[{"serial": "emulator-5554", "label": "emulator", "density": "320"}]), \
+                 patch("scenarios.subprocess.Popen", side_effect=OSError("no screenrecord")), \
+                 patch("scenarios.subprocess.run", side_effect=fake_run):
+                report = scenarios.run_workspace(ws)
+
+            self.assertFalse(report["passed"])
+            self.assertEqual(len(report["runs"]), 2)
+            self.assertFalse(report["runs"][0]["passed"])
+            self.assertIn("MissingButton", report["runs"][0]["error"])
+            self.assertTrue(report["runs"][1]["passed"])
+            self.assertTrue((build_dir / "results.json").is_file())
+
+            statuses = {item["id"]: item["status"] for item in memory.list_requirements(ws)}
+            self.assertEqual(statuses[req_multi["id"]], "partial")
+            self.assertEqual(statuses[req_broken["id"]], "failed")
+
+            # Verify _update_requirements marks passed only when ALL required devices pass, and failed if any fails.
+            sc_pass_file = str((scenarios_dir / "02-passes.json").resolve())
+            sc_lookup = {sc_pass_file: (Path(sc_pass_file), {"name": "02-passes", "screen": "Notes", "steps": []})}
+            both_pass = [
+                {"scenario_file": sc_pass_file, "label": "emulator", "passed": True},
+                {"scenario_file": sc_pass_file, "label": "physical", "passed": True},
+            ]
+            scenarios._update_requirements(ws, both_pass, sc_lookup)
+            self.assertEqual(
+                next(r for r in memory.list_requirements(ws) if r["id"] == req_multi["id"])["status"],
+                "passed",
+            )
+            one_fails = [
+                {"scenario_file": sc_pass_file, "label": "emulator", "passed": True},
+                {"scenario_file": sc_pass_file, "label": "physical", "passed": False},
+            ]
+            scenarios._update_requirements(ws, one_fails, sc_lookup)
+            self.assertEqual(
+                next(r for r in memory.list_requirements(ws) if r["id"] == req_multi["id"])["status"],
+                "failed",
+            )
+
+    def test_replay_android_restores_wifi_and_captures_logcat_if_svc_data_disable_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            adb = _fake_adb(root)
+            cmds = []
+
+            def fake_run(cmd, **kwargs):
+                args = cmd[1:]
+                cmds.append(args)
+                if args == ["-s", "emulator-5554", "shell", "svc", "data", "disable"]:
+                    return SimpleNamespace(returncode=1, stdout="", stderr="svc data failed")
+                if args == ["-s", "emulator-5554", "logcat", "-d"]:
+                    return SimpleNamespace(returncode=0, stdout="I/App(1): captured\n", stderr="")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            scenario = {"name": "Offline Failure", "screen": "Home", "steps": [{"action": "wait_ms", "ms": 0}]}
+            out_dir = root / "out"
+            with patch("scenarios.devices.adb_executable", return_value=adb), \
+                 patch("scenarios.subprocess.Popen", side_effect=OSError("no screenrecord")), \
+                 patch("scenarios.subprocess.run", side_effect=fake_run):
+                with self.assertRaises(WorkbenchError):
+                    scenarios.replay_android("emulator-5554", "com.example.app", scenario, out_dir, offline=True)
+
+            self.assertIn(["-s", "emulator-5554", "shell", "svc", "wifi", "enable"], cmds)
+            self.assertIn(["-s", "emulator-5554", "shell", "svc", "data", "enable"], cmds)
+            self.assertTrue((out_dir / "logcat.txt").is_file())
+
+    def test_run_workspace_web_serves_build_runs_replay_web_and_updates_browser_requirements(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            site = root / "web-src"
+            site.mkdir()
+            (site / "index.html").write_text("<h1>Web Canvas</h1>", encoding="utf-8")
+
+            ws = memory.new_project(root, "WebRunApp", source=site)
+            req_web = memory.add_requirement(
+                ws, "Canvas", "page loads", "click draw", "Web Canvas visible",
+                devices=("browser",), scenario="web-draw",
+            )
+            scenarios_dir = ws / "project" / "scenarios"
+            scenarios_dir.mkdir(parents=True)
+            (scenarios_dir / "web-draw.json").write_text(
+                json.dumps({
+                    "name": "Web Draw",
+                    "screen": "Canvas",
+                    "steps": [
+                        {"action": "click", "selector": "#draw-btn"},
+                        {"action": "screenshot", "name": "canvas"},
+                        {"action": "assert_text", "text": "Web Canvas"},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+
+            build_dir = ws / "builds" / "build-0001"
+            build_dir.mkdir(parents=True)
+            (build_dir / "index.html").write_text("<h1>Built Web Canvas</h1>", encoding="utf-8")
+            (build_dir / "build.json").write_text(
+                json.dumps({"build": 1, "kind": "web", "source": str(site)}),
+                encoding="utf-8",
+            )
+
+            observed = {}
+
+            class FakePage:
+                def on(self, event, cb):
+                    pass
+
+                def goto(self, url, **kwargs):
+                    with urlopen(url, timeout=5) as resp:
+                        observed["served_html"] = resp.read().decode("utf-8")
+
+                def locator(self, sel):
+                    return SimpleNamespace(
+                        first=SimpleNamespace(
+                            click=lambda: observed.__setitem__("clicked", sel),
+                            inner_text=lambda: observed.get("served_html", ""),
+                        )
+                    )
+
+                def screenshot(self, path, **kwargs):
+                    Path(path).write_bytes(b"PNG")
+
+            fake_browser = SimpleNamespace(
+                new_context=lambda **kwargs: SimpleNamespace(new_page=FakePage),
+                close=lambda: None,
+            )
+
+            class FakeSyncPW:
+                def __enter__(self):
+                    return SimpleNamespace(chromium=SimpleNamespace(launch=lambda **kwargs: fake_browser))
+
+                def __exit__(self, *args):
+                    return False
+
+            fake_sync_api = SimpleNamespace(sync_playwright=lambda: FakeSyncPW())
+            with patch.dict(sys.modules, {"playwright": SimpleNamespace(), "playwright.sync_api": fake_sync_api}):
+                report = scenarios.run_workspace(ws)
+
+            self.assertTrue(report["passed"])
+            self.assertEqual(report["kind"], "web")
+            self.assertIn("Built Web Canvas", observed["served_html"])
+            self.assertEqual(observed["clicked"], "#draw-btn")
+            self.assertEqual(report["runs"][0]["label"], "browser")
+            self.assertTrue((build_dir / "evidence" / "browser" / "web-draw" / "canvas.png").is_file())
+            saved = json.loads((build_dir / "results.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["runs"][0]["label"], "browser")
+            self.assertEqual(saved["updated_requirements"], [{"id": req_web["id"], "status": "passed"}])
+            req_status = {item["id"]: item["status"] for item in memory.list_requirements(ws)}
+            self.assertEqual(req_status[req_web["id"]], "passed")
+
+    def test_generate_pressure_test_renders_stroke_points_package_and_activity(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out_dir = Path(temporary) / "androidTest"
+            scenario = {
+                "name": "Fountain Pen",
+                "screen": "Notes",
+                "steps": [
+                    {"action": "launch", "package": "com.starrnote.app", "activity": ".ui.NoteActivity"},
+                    {
+                        "action": "stroke",
+                        "duration_ms": 120,
+                        "points": [
+                            {"x": 100, "y": 200, "pressure": 0.2, "size": 0.25, "offsetMs": 0},
+                            {"x": 250, "y": 240, "pressure": 0.85, "size": 0.65, "offsetMs": 60},
+                            [400, 280],
+                        ],
+                    },
+                ],
+            }
+
+            java_path = scenarios.generate_pressure_test(scenario, out_dir)
+            self.assertEqual(java_path, (out_dir / "StrokeReplayTest.java").resolve())
+            self.assertTrue(java_path.is_file())
+            code = java_path.read_text(encoding="utf-8")
+            self.assertIn("package com.starrnote.app;", code)
+            self.assertIn("TARGET_ACTIVITY = com.starrnote.app.ui.NoteActivity.class;", code)
+            self.assertIn("new StrokePoint(100f, 200f, 0.20f, 0.25f, 0L)", code)
+            self.assertIn("new StrokePoint(250f, 240f, 0.85f, 0.65f, 60L)", code)
+            self.assertIn("new StrokePoint(400f, 280f,", code)
+            self.assertIn("120L)", code)
 
 
 if __name__ == "__main__":

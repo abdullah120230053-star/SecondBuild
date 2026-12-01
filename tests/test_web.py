@@ -1,6 +1,8 @@
 import json
+import socket
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -399,6 +401,166 @@ class PlaywrightMissingAndMocked(unittest.TestCase):
             self.assertFalse(result["passed"])
             self.assertEqual(len(result["failures"]), 1)
             self.assertEqual(result["failures"][0]["expected"], "Missing text")
+
+
+class PreviewTests(unittest.TestCase):
+    def test_preview_static_workspace_serves_latest_build_and_stops_cleanly(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "site"
+            source.mkdir()
+            (source / "index.html").write_text("source version", encoding="utf-8")
+
+            ws = root / "ws"
+            ws.mkdir()
+            (ws / "workspace.json").write_text(
+                json.dumps({"kind": "project", "source": str(source)}),
+                encoding="utf-8",
+            )
+            b1 = ws / "builds" / "build-0001"
+            b2 = ws / "builds" / "build-0002"
+            b1.mkdir(parents=True)
+            b2.mkdir(parents=True)
+            (b1 / "index.html").write_text("build 1", encoding="utf-8")
+            (b2 / "index.html").write_text("build 2", encoding="utf-8")
+
+            with web.preview(ws) as url:
+                self.assertTrue(url.startswith("http://127.0.0.1:"))
+                with urlopen(url + "index.html", timeout=5) as resp:
+                    self.assertEqual(resp.read().decode("utf-8"), "build 2")
+
+            with self.assertRaises(URLError):
+                urlopen(url + "index.html", timeout=1)
+
+    def test_preview_direct_source_folder_without_workspace_json(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            site = Path(temporary) / "direct-site"
+            site.mkdir()
+            (site / "index.html").write_text("direct static", encoding="utf-8")
+
+            with web.preview(site) as url:
+                with urlopen(url + "index.html", timeout=5) as resp:
+                    self.assertEqual(resp.read().decode("utf-8"), "direct static")
+
+    def test_preview_framework_without_preview_or_dev_falls_back_to_static(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            src = root / "app"
+            src.mkdir()
+            (src / "package.json").write_text(
+                json.dumps({"scripts": {"build": "vite build"}, "devDependencies": {"vite": "^5.0.0"}}),
+                encoding="utf-8",
+            )
+            ws = root / "ws"
+            ws.mkdir()
+            (ws / "workspace.json").write_text(json.dumps({"kind": "project", "source": str(src)}), encoding="utf-8")
+            b1 = ws / "builds" / "build-0001"
+            b1.mkdir(parents=True)
+            (b1 / "index.html").write_text("built static fallback", encoding="utf-8")
+
+            with web.preview(ws) as url:
+                with urlopen(url + "index.html", timeout=5) as resp:
+                    self.assertEqual(resp.read().decode("utf-8"), "built static fallback")
+
+    def test_preview_framework_launches_npm_preview_polls_port_and_terminates(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            src = root / "vite-app"
+            src.mkdir()
+            (src / "package.json").write_text(
+                json.dumps({"scripts": {"build": "vite build", "preview": "vite preview"}}),
+                encoding="utf-8",
+            )
+            ws = root / "ws"
+            ws.mkdir()
+            (ws / "workspace.json").write_text(json.dumps({"kind": "project", "source": str(src)}), encoding="utf-8")
+
+            # Bind a real ephemeral TCP listener to simulate the preview server accepting connections.
+            listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(2)
+            chosen_port = listener.getsockname()[1]
+            stop_event = threading.Event()
+
+            def accept_loop():
+                listener.settimeout(0.1)
+                while not stop_event.is_set():
+                    try:
+                        conn, _ = listener.accept()
+                        conn.close()
+                    except OSError:
+                        pass
+
+            thread = threading.Thread(target=accept_loop, daemon=True)
+            thread.start()
+
+            popen_calls = []
+            proc_state = {"terminated": False}
+
+            class FakeProc:
+                stdout = None
+
+                def poll(self):
+                    return 0 if proc_state["terminated"] else None
+
+                def terminate(self):
+                    proc_state["terminated"] = True
+
+                def wait(self, timeout=None):
+                    return 0
+
+            def fake_popen(cmd, **kwargs):
+                popen_calls.append((cmd, kwargs))
+                return FakeProc()
+
+            try:
+                with patch("web.shutil.which", return_value="C:\\node\\npm.cmd"), \
+                     patch("web._pick_free_port", return_value=chosen_port), \
+                     patch("web.subprocess.Popen", side_effect=fake_popen):
+                    with web.preview(ws, timeout=5.0) as url:
+                        self.assertEqual(url, f"http://127.0.0.1:{chosen_port}/")
+                        self.assertFalse(proc_state["terminated"])
+                self.assertTrue(proc_state["terminated"])
+                cmd, kwargs = popen_calls[0]
+                self.assertEqual(cmd[:3], ["C:\\node\\npm.cmd", "run", "preview"])
+                self.assertIn("--port", cmd)
+                self.assertIn(str(chosen_port), cmd)
+                self.assertEqual(Path(kwargs["cwd"]), src.resolve())
+            finally:
+                stop_event.set()
+                listener.close()
+                thread.join(timeout=2)
+
+    def test_preview_framework_raises_on_early_exit_or_timeout_and_terminates(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            src = Path(temporary) / "dev-app"
+            src.mkdir()
+            (src / "package.json").write_text(json.dumps({"scripts": {"dev": "vite"}}), encoding="utf-8")
+
+            early_proc = SimpleNamespace(stdout=None, poll=lambda: 1, terminate=lambda: None)
+            with patch("web.shutil.which", return_value="C:\\node\\npm.cmd"), \
+                 patch("web._pick_free_port", return_value=45123), \
+                 patch("web.subprocess.Popen", return_value=early_proc):
+                with self.assertRaises(WorkbenchError):
+                    with web.preview(src, timeout=2.0):
+                        pass
+
+            state = {"terminated": False}
+            hung_proc = SimpleNamespace(
+                stdout=None,
+                poll=lambda: None,
+                terminate=lambda: state.__setitem__("terminated", True),
+                wait=lambda timeout=None: 0,
+            )
+            with patch("web.shutil.which", return_value="C:\\node\\npm.cmd"), \
+                 patch("web._pick_free_port", return_value=45124), \
+                 patch("web.subprocess.Popen", return_value=hung_proc), \
+                 patch("web.socket.create_connection", side_effect=OSError("refused")), \
+                 patch("web.time.monotonic", side_effect=[0.0, 20.0]):
+                with self.assertRaises(WorkbenchError):
+                    with web.preview(src, timeout=5.0):
+                        pass
+            self.assertTrue(state["terminated"])
 
 
 if __name__ == "__main__":
