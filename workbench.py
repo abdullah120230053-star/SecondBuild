@@ -11,6 +11,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 from uuid import uuid4
@@ -442,13 +443,211 @@ def build_dotnet(workspace: Workspace, scratch: Path, log: Log) -> Path:
     return scratch
 
 
-def build(workspace: Workspace, log: Log) -> Path:
+_GRADLE_VERSION_TOKEN = re.compile(
+    r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\''
+    r'|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*.*?\*/'
+    r'|(\bversionCode\b(?:\s*=\s*|\s*\(\s*|\s+))(\d+)\b',
+    re.DOTALL,
+)
+
+
+def _read_version_code(text: str) -> int | None:
+    for match in _GRADLE_VERSION_TOKEN.finditer(text):
+        if match.group(1) is not None:
+            return int(match.group(2))
+    return None
+
+
+def _app_gradle_file(source: Path) -> Path | None:
+    for name in ("build.gradle", "build.gradle.kts"):
+        candidate = source / "app" / name
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def detect_project_source(source: Path) -> str:
+    """Classify a linked project source directory as 'gradle' or 'web'."""
+    import web
+
+    root = Path(source)
+    if not root.is_dir():
+        raise WorkbenchError(f"Project source folder not found: {source}")
+    root = root.resolve()
+    if (root / "settings.gradle").is_file() or (root / "settings.gradle.kts").is_file():
+        return "gradle"
+    web.detect_web_project(root)
+    return "web"
+
+
+def bump_version_code(gradle_file: Path) -> int:
+    """Increment integer versionCode in a Groovy or Kotlin DSL build.gradle(.kts) file."""
+    path = Path(gradle_file)
+    if not path.is_file():
+        raise WorkbenchError(f"Gradle build file not found: {gradle_file}")
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        text = handle.read()
+    new_code: int | None = None
+
+    def replace(match: re.Match[str]) -> str:
+        nonlocal new_code
+        if match.group(1) is None or new_code is not None:
+            return match.group(0)
+        new_code = int(match.group(2)) + 1
+        return f"{match.group(1)}{new_code}"
+
+    updated = _GRADLE_VERSION_TOKEN.sub(replace, text)
+    if new_code is None:
+        raise WorkbenchError(f"No integer versionCode found in {path}.")
+    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8", newline="") as handle:
+            handle.write(updated)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return new_code
+
+
+def next_build_dir(builds_root: Path) -> tuple[int, Path]:
+    """Return the next sequential (number, build-NNNN path) under builds_root."""
+    root = Path(builds_root)
+    highest = 0
+    if root.is_dir():
+        for entry in root.iterdir():
+            if entry.is_dir():
+                match = re.fullmatch(r"build-(\d+)", entry.name)
+                if match:
+                    highest = max(highest, int(match.group(1)))
+    next_number = highest + 1
+    return next_number, root / f"build-{next_number:04d}"
+
+
+def build_gradle(workspace: Workspace, source: Path, scratch: Path, log: Log,
+                 *, bump: bool = True) -> tuple[Path, dict]:
+    """Build an Android Gradle project debug APK and copy it into scratch."""
+    source_root = Path(source).resolve()
+    scratch_dir = Path(scratch)
+    gradlew = source_root / "gradlew.bat"
+    if not gradlew.is_file():
+        raise WorkbenchError(f"Gradle wrapper not found: {gradlew}")
+
+    gradle_file = _app_gradle_file(source_root)
+    if bump:
+        if gradle_file is None:
+            raise WorkbenchError(
+                f"Missing app/build.gradle or app/build.gradle.kts in {source_root}."
+            )
+        version_code: int | None = bump_version_code(gradle_file)
+    elif gradle_file is not None:
+        version_code = _read_version_code(gradle_file.read_text(encoding="utf-8"))
+    else:
+        version_code = None
+
+    env = dict(os.environ)
+    env["JAVA_HOME"] = str(Path(java("java")).parent.parent)
+    sdk = setting("ANDROID_HOME") or setting("ANDROID_SDK_ROOT")
+    if sdk:
+        env["ANDROID_HOME"] = sdk
+        env["ANDROID_SDK_ROOT"] = sdk
+
+    run([str(gradlew), ":app:assembleDebug", ":app:lintDebug"], log, source_root, env=env)
+
+    debug_dir = source_root / "app" / "build" / "outputs" / "apk" / "debug"
+    apks = (
+        sorted(
+            (path for path in debug_dir.glob("*.apk") if path.is_file()),
+            key=lambda path: (path.stat().st_mtime, path.name == "app-debug.apk", path.name),
+            reverse=True,
+        )
+        if debug_dir.is_dir()
+        else []
+    )
+    if not apks:
+        raise WorkbenchError(f"Gradle build finished, but no debug APK was found in {debug_dir}.")
+    apk = apks[0]
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    copied = scratch_dir / apk.name
+    shutil.copy2(apk, copied)
+    return copied, {"kind": "gradle", "version_code": version_code}
+
+
+def _build_project(workspace: Workspace, log: Log, *, force: bool, bump: bool) -> Path:
+    import interview
+    import web
+
+    info = json.loads((workspace.root / "workspace.json").read_text(encoding="utf-8"))
+    source_text = str(info.get("source") or "").strip()
+    if not source_text:
+        raise WorkbenchError(
+            "This project workspace has no linked source folder. "
+            "Link a Gradle or web source folder before building."
+        )
+    source = Path(source_text).resolve()
+    if not source.is_dir():
+        raise WorkbenchError(
+            f"The source folder for this project workspace does not exist: {source_text}"
+        )
+
+    if not force:
+        try:
+            approved = interview.is_approved(workspace.root)
+        except ValueError as exc:
+            raise WorkbenchError(
+                "Approve the Full View first (fullview approve) or pass --force."
+            ) from exc
+        if not approved:
+            raise WorkbenchError(
+                "Approve the Full View first (fullview approve) or pass --force."
+            )
+
+    src_kind = detect_project_source(source)
+    builds = workspace.root / "builds"
+    builds.mkdir(exist_ok=True)
+    with workspace_lock(workspace.root):
+        num, destination = next_build_dir(builds)
+        with tempfile.TemporaryDirectory(prefix=".build-", dir=builds) as temporary:
+            scratch = Path(temporary) / "result"
+            scratch.mkdir()
+            if src_kind == "gradle":
+                artifact, meta = build_gradle(workspace, source, scratch, log, bump=bump)
+                result = destination / artifact.name
+            else:
+                web.build_web(source, scratch, log)
+                try:
+                    web_info = web.detect_web_project(source)
+                    meta = {
+                        "kind": "web",
+                        "mode": web_info["mode"],
+                        "framework": web_info["framework"],
+                    }
+                except WorkbenchError:
+                    meta = {"kind": "web"}
+                result = destination
+            build_meta = {
+                "build": num,
+                "kind": src_kind,
+                "source": str(source),
+                "artifact": str(result),
+                "forced": bool(force),
+                "time": datetime.now().astimezone().isoformat(timespec="seconds"),
+                **meta,
+            }
+            (scratch / "build.json").write_text(
+                json.dumps(build_meta, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            scratch.rename(destination)
+    log(f"Build succeeded: {result}\n")
+    return result
+
+
+def build(workspace: Workspace, log: Log, *, force: bool = False, bump: bool = True) -> Path:
     workspace = Workspace.load(workspace.root)
     if workspace.kind == "native":
         raise WorkbenchError("Native inspection workspaces contain reference reports only.")
     if workspace.kind == "project":
-        raise WorkbenchError("This is a project workspace. Building it needs a linked "
-                             "Gradle or web source, which arrives with the build paths phase.")
+        return _build_project(workspace, log, force=force, bump=bump)
     if not workspace.rebuildable:
         raise WorkbenchError("This workspace contains a partial APK review. "
                              "Building requires a fully decoded standalone APK.")
