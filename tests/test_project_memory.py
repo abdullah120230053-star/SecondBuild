@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -163,6 +164,11 @@ class Requirements(Base):
         with self.assertRaises(ValueError):
             memory.add_requirement(self.workspace, "Notes", "a", "b", "c", devices=("tablet",))
 
+    def test_whitespace_scenario_becomes_none(self):
+        record = memory.add_requirement(self.workspace, "Notes", "a", "b", "c", scenario="   ")
+        self.assertIsNone(record["scenario"])
+        self.assertIn(record["id"], memory.project_status(self.workspace)["requirements_without_scenario"])
+
 
 class Screens(Base):
     def test_upsert_merges_without_duplicates(self):
@@ -216,6 +222,20 @@ class Status(Base):
         status = memory.project_status(self.workspace)
         self.assertIsNone(status["last_decision"])
         self.assertIsNone(status["last_build"])
+
+    def test_status_ignores_blank_decision_lines_and_orders_builds_numerically(self):
+        memory.add_preference(self.workspace, "Launch offline")
+        decisions_path = self.workspace / memory.PROJECT / memory.DECISIONS
+        decisions_path.write_text(decisions_path.read_text(encoding="utf-8") + "\n   \n", encoding="utf-8")
+        b1 = self.workspace / "builds" / "build-0001"
+        b2 = self.workspace / "builds" / "build-0002"
+        b2.mkdir(parents=True)
+        b1.mkdir(parents=True)
+        os.utime(b1, (2_000_000_000, 2_000_000_000))
+        os.utime(b2, (1_000_000_000, 1_000_000_000))
+        status = memory.project_status(self.workspace)
+        self.assertEqual(status["last_decision"]["action"], "preference")
+        self.assertTrue(status["last_build"].endswith("build-0002"))
 
 
 if __name__ == "__main__":

@@ -100,5 +100,77 @@ class AvdFolder(unittest.TestCase):
             self.assertEqual(emulators.avd_folder("Tab"), expected)
 
 
+class ListAndCreateTablet(unittest.TestCase):
+    def test_list_avds_strips_info_warning_and_passes_avd_home_env(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            emu = root / "emulator" / "emulator.exe"
+            emu.parent.mkdir(parents=True)
+            emu.write_bytes(b"exe")
+            captured = {}
+
+            def fake_run(cmd, **kwargs):
+                captured["env"] = kwargs.get("env", {})
+                class Result:
+                    stdout = "INFO    | Storing crashdata\nWARNING | something\nSecondBuild_Tablet_API_36\n"
+                return Result()
+
+            with patch.dict(os.environ, {"ANDROID_AVD_HOME": str(root / "avds")}), \
+                 patch("emulators.sdk_root", return_value=root), \
+                 patch("emulators.subprocess.run", side_effect=fake_run):
+                self.assertEqual(emulators.list_avds(), ["SecondBuild_Tablet_API_36"])
+            self.assertEqual(captured["env"]["ANDROID_AVD_HOME"], str(root / "avds"))
+
+    def test_create_tablet_rejects_invalid_name(self):
+        with self.assertRaises(WorkbenchError):
+            emulators.create_tablet(lambda _: None, name="bad name/with space")
+
+    def test_create_tablet_repairs_missing_ini_when_config_exists(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            make_image(root, 36, "default")
+            jar = root / "cmdline-tools" / "latest" / "lib" / "avdmanager-classpath.jar"
+            jar.parent.mkdir(parents=True)
+            jar.write_bytes(b"jar")
+            avd_dir = root / "custom" / "SecondBuild_Tablet_API_36.avd"
+            avd_dir.mkdir(parents=True)
+            (avd_dir / "config.ini").write_text("hw.ramSize=2048\n", encoding="utf-8")
+            home = root / "avd-home"
+            with patch("emulators.sdk_root", return_value=root), \
+                 patch("emulators.avd_home", return_value=home):
+                returned = emulators.create_tablet(lambda _: None, path=avd_dir)
+            self.assertEqual(returned, avd_dir.resolve())
+            ini = home / "SecondBuild_Tablet_API_36.ini"
+            self.assertTrue(ini.is_file())
+            self.assertIn(f"path={avd_dir.resolve()}", ini.read_text(encoding="utf-8"))
+
+    def test_boot_waits_for_still_booting_matching_avd(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for rel in ("platform-tools/adb.exe", "emulator/emulator.exe"):
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"exe")
+            calls = {"dev": 0, "boot": 0}
+
+            def fake_devices(_adb):
+                calls["dev"] += 1
+                return [("emulator-5554", "offline")] if calls["dev"] == 1 else [("emulator-5554", "device")]
+
+            def fake_boot_done(_adb, _serial):
+                calls["boot"] += 1
+                return calls["boot"] >= 2
+
+            with patch("emulators.sdk_root", return_value=root), \
+                 patch("emulators._adb_devices", side_effect=fake_devices), \
+                 patch("emulators._emu_avd_name", return_value="SecondBuild_Tablet_API_36"), \
+                 patch("emulators._boot_completed", side_effect=fake_boot_done), \
+                 patch("emulators.time.sleep"), \
+                 patch("emulators.subprocess.Popen") as popen_mock:
+                serial = emulators.boot("SecondBuild_Tablet_API_36", timeout=10)
+            self.assertEqual(serial, "emulator-5554")
+            popen_mock.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

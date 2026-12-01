@@ -185,10 +185,11 @@ def add_requirement(workspace: Path, screen: str, given: str, when: str, then: s
     invalid = [device for device in devices if device not in RUN_DEVICES]
     if invalid or not devices:
         raise ValueError("Devices must be emulator, physical or browser.")
+    normalized_scenario = (clean(scenario) or None) if scenario is not None else None
     folder = project_dir(workspace)
     items = read_list(folder / REQUIREMENTS)
     record = {"id": unique_id(items, slug(f"{fields['screen']} {fields['then']}")), **fields,
-              "devices": devices, "scenario": scenario, "status": "not-run", "added": now()}
+              "devices": devices, "scenario": normalized_scenario, "status": "not-run", "added": now()}
     items.append(record)
     write_list(folder / REQUIREMENTS, items)
     log_decision(folder, "requirement", record)
@@ -255,9 +256,14 @@ def project_status(workspace: Path) -> dict:
     references = read_list(folder / REFERENCES / REFERENCE_INDEX)
     targets = {item["screen"].casefold() for item in references if item["role"] == "target"}
     builds_dir = workspace / "builds"
+    def _build_key(path: Path):
+        match = re.fullmatch(r"build-(\d+)", path.name)
+        return (1, int(match[1]), path.stat().st_mtime, path.name) if match else (0, 0, path.stat().st_mtime, path.name)
+
     builds = sorted((path for path in builds_dir.glob("build-*") if path.is_dir()),
-                    key=lambda path: path.stat().st_mtime) if builds_dir.is_dir() else []
-    decisions = (folder / DECISIONS).read_text(encoding="utf-8").splitlines()
+                    key=_build_key) if builds_dir.is_dir() else []
+    decisions = [line for line in (folder / DECISIONS).read_text(encoding="utf-8").splitlines()
+                 if line.strip()]
     return {
         "workspace": str(workspace),
         "kind": info.get("kind"),

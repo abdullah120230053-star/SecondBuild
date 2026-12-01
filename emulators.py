@@ -76,7 +76,30 @@ def newest_system_image(root: Path, api: int | None = None) -> tuple[str, Path]:
 
 def avd_home() -> Path:
     configured = setting("ANDROID_AVD_HOME")
-    return Path(configured) if configured else Path(os.environ["USERPROFILE"]) / ".android" / "avd"
+    if configured:
+        return Path(configured)
+    home = os.environ.get("USERPROFILE")
+    return (Path(home) if home else Path.home()) / ".android" / "avd"
+
+
+def _sdk_env(root: Path) -> dict[str, str]:
+    env = dict(os.environ, ANDROID_HOME=str(root), ANDROID_SDK_ROOT=str(root))
+    configured = setting("ANDROID_AVD_HOME")
+    if configured:
+        env["ANDROID_AVD_HOME"] = configured
+    else:
+        default_avd_home = avd_home()
+        if default_avd_home.is_dir():
+            env["ANDROID_AVD_HOME"] = str(default_avd_home)
+    return env
+
+
+def _sdk_env(root: Path) -> dict[str, str]:
+    env = dict(os.environ, ANDROID_HOME=str(root), ANDROID_SDK_ROOT=str(root))
+    configured_avd_home = setting("ANDROID_AVD_HOME")
+    if configured_avd_home:
+        env["ANDROID_AVD_HOME"] = configured_avd_home
+    return env
 
 
 def avd_folder(name: str, path: Path | None = None) -> Path:
@@ -102,8 +125,10 @@ def patch_config(text: str, values: dict[str, str]) -> str:
 
 
 def list_avds() -> list[str]:
-    emulator = sdk_tool(sdk_root(), "emulator/emulator.exe")
+    root = sdk_root()
+    emulator = sdk_tool(root, "emulator/emulator.exe")
     result = subprocess.run([str(emulator), "-list-avds"], capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", env=_sdk_env(root),
                             check=True, creationflags=NO_WINDOW)
     return [line.strip() for line in result.stdout.splitlines()
             if line.strip() and not line.startswith(("INFO", "WARNING"))]
@@ -118,11 +143,18 @@ def create_tablet(log: Log, name: str = TABLET_NAME, api: int | None = 36,
     package, _ = newest_system_image(root, api)
     folder = avd_folder(name, path)
     config = folder / "config.ini"
+    ini_file = avd_home() / f"{name}.ini"
     if config.is_file():
         log(f"Tablet emulator already exists: {name}. Refreshing its settings.\n")
+        if not ini_file.is_file():
+            ini_file.parent.mkdir(parents=True, exist_ok=True)
+            ini_file.write_text(
+                f"avd.ini.encoding=UTF-8\npath={folder}\ntarget=android-{api or 36}\n",
+                encoding="utf-8",
+            )
     else:
         folder.parent.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ, ANDROID_HOME=str(root), ANDROID_SDK_ROOT=str(root))
+        env = _sdk_env(root)
         # Invoke AvdManagerCli via java.exe so cmd.exe does not split semicolons in --package.
         command = [
             java("java"),
@@ -223,17 +255,29 @@ def boot(name: str = TABLET_NAME, log: Log = lambda _: None, timeout: int = 180)
     emulator = sdk_tool(root, "emulator/emulator.exe")
 
     pre_devices = _adb_devices(adb)
+    booting_serial: str | None = None
     for serial, state in pre_devices:
-        if state == "device" and serial.startswith("emulator-"):
-            if _emu_avd_name(adb, serial) == name and _boot_completed(adb, serial):
+        if serial.startswith("emulator-") and _emu_avd_name(adb, serial) == name:
+            if state == "device" and _boot_completed(adb, serial):
                 log(f"Emulator {name} already booted ({serial}).\n")
                 return serial
+            booting_serial = serial
+            break
+    if booting_serial is not None:
+        log(f"Emulator {name} is still booting ({booting_serial}); waiting.\n")
+        deadline = time.monotonic() + timeout
+        while True:
+            current = dict(_adb_devices(adb))
+            if current.get(booting_serial) == "device" and _boot_completed(adb, booting_serial):
+                log(f"Emulator {name} booted ({booting_serial}).\n")
+                return booting_serial
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise WorkbenchError(f"Timed out after {timeout}s waiting for emulator {name} to boot.")
+            time.sleep(min(2.0, remaining))
     existing = {serial for serial, _ in pre_devices}
 
-    env = dict(os.environ, ANDROID_HOME=str(root), ANDROID_SDK_ROOT=str(root))
-    configured_avd_home = setting("ANDROID_AVD_HOME")
-    if configured_avd_home:
-        env["ANDROID_AVD_HOME"] = configured_avd_home
+    env = _sdk_env(root)
 
     command = [str(emulator), "-avd", name, "-no-snapshot-save"]
     log(f"> {subprocess.list2cmdline(command)}\n")
