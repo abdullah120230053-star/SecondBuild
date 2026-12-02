@@ -92,6 +92,7 @@ def show(path: Path):
     from tkinter import ttk
     from tkinter.scrolledtext import ScrolledText
 
+    from ui_motion import GradientRule, ShimmerBar, StatusPulse
     from ui_style import EDGE, INSET, TEXT, theme
 
     root = tk.Tk()
@@ -102,19 +103,25 @@ def show(path: Path):
     frame = ttk.Frame(root, padding=16)
     frame.pack(fill="both", expand=True)
     frame.columnconfigure(0, weight=1)
-    frame.rowconfigure(4, weight=1)
+    frame.rowconfigure(5, weight=1)
 
     title = tk.StringVar(value="SecondBuild run")
     status = tk.StringVar(value="Waiting for updates…")
-    ttk.Label(frame, textvariable=title, font=("Segoe UI", 14, "bold"),
-              wraplength=500).grid(row=0, sticky="w")
-    ttk.Label(frame, textvariable=status, style="Status.TLabel", wraplength=500).grid(row=1, sticky="w", pady=(5, 8))
-    bar = ttk.Progressbar(frame, mode="indeterminate")
-    bar.grid(row=2, sticky="ew")
-    bar.start(18)
+    ttk.Label(frame, textvariable=title, font=("Segoe UI Semibold", 15),
+              wraplength=560).grid(row=0, sticky="w")
+    GradientRule(frame, height=2).grid(row=1, sticky="ew", pady=(6, 6))
+    status_row = ttk.Frame(frame)
+    status_row.grid(row=2, sticky="ew", pady=(2, 8))
+    pulse = StatusPulse(status_row, size=14)
+    pulse.set_state("busy")
+    pulse.pack(side="left", padx=(0, 8))
+    ttk.Label(status_row, textvariable=status, style="Status.TLabel", wraplength=560).pack(side="left")
+    bar = ShimmerBar(frame, width=320, height=6)
+    bar.grid(row=3, sticky="ew")
+    bar.start(32)
 
     links = ttk.Frame(frame)
-    links.grid(row=3, sticky="w", pady=8)
+    links.grid(row=4, sticky="w", pady=8)
     paths = {}
 
     def open_location(key):
@@ -136,7 +143,7 @@ def show(path: Path):
         buttons[key] = button
 
     panes = ttk.Panedwindow(frame, orient="vertical")
-    panes.grid(row=4, sticky="nsew")
+    panes.grid(row=5, sticky="nsew")
 
     def panel(label, weight):
         pane = ttk.Frame(panes, padding=(0, 4))
@@ -149,7 +156,7 @@ def show(path: Path):
 
     timeline = panel("Activity", 1)
     output = panel("Tool output", 2)
-    ttk.Label(frame, text=str(path), wraplength=500).grid(row=5, sticky="w", pady=(6, 0))
+    ttk.Label(frame, text=str(path), wraplength=500).grid(row=6, sticky="w", pady=(6, 0))
 
     def insert(box, value):
         if value:
@@ -169,6 +176,7 @@ def show(path: Path):
             offset, events = read_events(path, offset)
         except (OSError, ValueError) as error:
             status.set(f"Could not read progress journal: {error}")
+            pulse.set_state("error")
             bar.stop()
             return
 
@@ -182,10 +190,12 @@ def show(path: Path):
             if kind == "start":
                 title.set(message)
                 status.set("Running")
+                pulse.set_state("busy")
             elif kind == "finish":
                 finished = True
                 summary = event.get("summary")
                 status.set(f"{event['state']} · {summary}" if summary else event["state"])
+                pulse.set_state("error" if event.get("state") == "Failed" else "success")
                 bar.stop()
             elif not finished:
                 if kind == "operation" and event.get("summary"):
