@@ -1,32 +1,64 @@
 <div align="center">
 
-<img src="assets/secondbuild-logo.png" alt="" width="80">
+<img src="assets/intro.gif" alt="SecondBuild — One Input to Full View to Verified Build" width="900">
 
 # SecondBuild
 
-**A Windows skill and desktop workbench for app review, rebuilding, and verification.**
+**Find out what an app does, lock in a Full View, and build verified test copies.**
 
-Inspect an APK before editing it, or turn reference evidence into an approved Android or web project with replayable tests.
+A Windows workbench & AI agent skill for **APK feature review**, **Reference-to-Working-App development** (Android Gradle & websites), **automated visual/device testing**, and **.NET / Native PE inspection**.
 
-[Quick start](#quick-start) · [Install the skill](#codex-and-claude-code) · [Supported inputs](#supported-inputs) · [Reference workflow](#reference-to-working-app-workflow) · [Verification](#verification)
+![Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0A0E1A?style=flat-square&logo=windows&logoColor=38BDF8)
+![Python](https://img.shields.io/badge/Python-3.10%2B-0A0E1A?style=flat-square&logo=python&logoColor=38BDF8)
+![Android](https://img.shields.io/badge/Android-API%2036%20%7C%20Gradle-0A0E1A?style=flat-square&logo=android&logoColor=34D399)
+![Playwright](https://img.shields.io/badge/Web-Static%20%7C%20Framework%20%7C%20Playwright-0A0E1A?style=flat-square&logo=playwright&logoColor=818CF8)
+![Tests](https://img.shields.io/badge/Tests-193%20Passing-0A0E1A?style=flat-square&logoColor=34D399)
+
+[Desktop Studio](#desktop-studio) · [Reference to Working App](#reference-to-working-app) · [Supported Inputs](#supported-inputs) · [Quick Start](#quick-start) · [Codex & Claude Code](#codex-and-claude-code) · [CLI Reference](#command-line) · [Tool Setup](#tool-setup)
 
 </div>
 
-## Desktop workbench
+---
 
-![SecondBuild start screen showing the workspace setup panel, Google Play lookup switch, and Choose application button.](assets/secondbuild-workbench.png)
+## Desktop Studio
 
-*Preview of the redesigned workbench. The published app currently uses the earlier layout.*
+![Animated preview of the redesigned SecondBuild desktop workbench featuring the Midnight Forge dark theme, animated blueprint pipeline canvas, breathing status indicator, and neon shimmer progress bar.](assets/ui-preview.gif)
 
-1. **Choose or drop an APK.** Select a file and start inspection, or drop the APK to start the review directly. The review lists declared screens, permissions, deep links, UI resources, and possible features found in code.
-2. **Review before editing.** Use **Jump to a section** to find layouts, menus, or navigation resources. **Open report** opens the Markdown copy. The same workspace also contains a JSON report.
-3. **Edit and rebuild.** Open **Editable files** in your editor and start a build. **Tool output** shows commands and diagnostics, and **Build output** opens the result. APK test builds are aligned, signed with a per-workspace development key, and signature-verified.
+- **Midnight Forge UI with live motion:** Animated blueprint pipeline canvas that reacts to drag-and-drop hover and active builds, breathing status halo, traveling cyan-to-violet header accent, and glowing shimmer progress bar.
+- **Zero-account local workbench:** The desktop app (`python app.py` / [SecondBuild.cmd](SecondBuild.cmd)) and CLI (`secondbuild.py`) run completely locally without an AI subscription.
+- **Non-destructive workspaces:** Original APKs, executables, and linked source folders stay untouched; every test build lands in its own sequential folder (`builds/build-0001`, `build-0002`, …).
 
-Use SecondBuild with applications you own or have permission to modify. Subscription and licensing behavior is preserved. The desktop app and CLI work without an AI account.
+---
 
-## Quick start
+## Reference to Working App
 
-On Windows, install Python 3.10 or newer with Tkinter. Clone the repository and install the Python dependencies.
+![Animated 5-step walkthrough of SecondBuild's Reference to Working App loop: one-input start, gap-driven interview, Full View approval gate, Gradle build & tablet emulator run, and visual diff + release summary.](assets/reference-workflow.gif)
+
+Send **one input** — an app name, Google Play link, APK path, local Gradle/web folder, or website URL — and SecondBuild drives a structured 5-step loop:
+
+1. **Resolve & Discover (`start`):** Classifies the input, searches Google Play or local folders, downloads listing screenshots, extracts `ffmpeg` keyframes from user recordings, seeds `project/screens.json`, and writes `project/discovery.md` with an explicit gap list.
+2. **Interview & Project Memory (`interview`, `pref`, `ref`, `req`, `screen`):** Walks through gaps and product rules one question at a time, storing scoped preferences (`global`, `screen:<name>`, `device:phone|tablet`, `target:android|web`), references, and testable requirements in `project/` plus an append-only `decisions.jsonl`.
+3. **Full View Approval Gate (`fullview write` / `fullview approve`):** Generates `project/full-view.md` (Screen Map with target & current screenshots, Feature Scope, Rules, Requirements, Riskiest Interaction, Target Devices, Definition of Done). Building is blocked until you approve it (unless `--force` is passed).
+4. **Build, Replay & Audit (`build`, `run`, `emulator`, `device`):** Builds Apktool APKs, Gradle debug APKs (with transactional `versionCode` bumping), or static/framework websites; replays JSON interaction scenarios across phone/tablet emulators, physical devices, or Playwright browsers with `screenrecord.mp4`, UI dumps, Android accessibility audits, offline checks, and logcat crash/ANR capture.
+5. **Compare, Measure & Ship (`compare`, `parity`, `baseline`, `perf`, `release`):** Produces Pillow side-by-side diffs and regression flags against approved baselines, tracks feature parity in `project/parity.md`, measures cold-start/frame/memory or web Navigation Timing + LCP metrics, and writes `release.md` with artifact SHA-256 and honest `emulator`/`physical`/`browser` + `Pen latency: not measured` labels.
+
+---
+
+## From APK to Signed Test Build
+
+![Animated demo of the SecondBuild desktop app opening an APK, showing its feature review, jumping to layout evidence, and building a signed test APK.](assets/apk-workflow.gif)
+
+1. **Drop an APK.** SecondBuild opens an evidence-backed local feature review with declared screens, permissions, deep links, UI resources, and code clues.
+2. **Review before editing.** Jump to layouts, menus, or navigation resources. Open the Markdown report (`apk-features.md`) or inspect `apk-features.json`.
+3. **Edit and rebuild.** Edit resources, manifest, or smali in `editable/` while reading JADX Java-like output in `reference/`. **Build** repacks with Apktool, zipaligns, signs with a per-workspace development key, and verifies the signature.
+
+> Use SecondBuild only with applications you own or have permission to modify. Subscription and licensing behavior is preserved. Reference assets are used strictly for visual comparison and are never shipped.
+
+---
+
+## Quick Start
+
+On Windows 10/11, install **Python 3.10+** (with Tkinter), clone the repository, and install dependencies:
 
 ```powershell
 git clone https://github.com/abdullah120230053-star/SecondBuild.git
@@ -34,162 +66,145 @@ cd SecondBuild
 python -m pip install -r requirements.txt
 ```
 
-Configure the [toolchain for your input](#tool-setup). Run `python secondbuild.py doctor` to check which tools SecondBuild can find, then double-click [SecondBuild.cmd](SecondBuild.cmd) or run `python app.py`. The file picker works when drag and drop is unavailable.
+For live website crawling, browser scenario replay, and browser performance metrics (optional):
 
-Workspaces default to `SecondBuild Workspaces` in your Windows profile. Use the folder picker to change that location. In the preview, this picker is in **Workspace setup**, and **Advanced options** contains manual path entry, .NET companion DLLs, and REA inspection options. The preview also adds **Ctrl+O** to choose an application and **Ctrl+Shift+O** to open a workspace.
+```powershell
+python -m pip install playwright
+python -m playwright install chromium
+```
 
-### Public app lookup
+Configure your local paths in [Tool Setup](#tool-setup), verify everything with `doctor`, and launch the desktop studio:
 
-With **Google Play lookup** on, SecondBuild sends the exact package ID to Google Play and displays published metadata, feature topics, and publisher links. The APK and recovered files stay on your machine. Turn lookup off for an offline APK review. **Web search** opens a browser query for the package ID.
+```powershell
+python secondbuild.py doctor
+python app.py
+```
 
-A store listing describes the published product. The APK report shows evidence from the supplied file. Features can differ by release, region, and account tier. Cloud services and runtime-only behavior require separate verification.
+---
 
-## Supported inputs
+## Supported Inputs
 
-| Input | Inspect | Build |
+| Input | Inspect & Discover | Build & Verify |
 | --- | --- | --- |
-| **Standalone Android APK** | Review APK features. Read JADX output in `reference/` and edit resources, the manifest, or smali in `editable/`. | Repack with Apktool and sign a test APK. |
-| **Individual Android split APK** | Review the supplied split when it can be decoded. | A standalone APK is required. |
-| **APK with an incomplete decode** | Recover a partial review when Apktool can still read its manifest. The report labels the missing coverage. | A full decode of a standalone APK is required. |
-| **Android Gradle project** | Discover activities, `applicationId`, version metadata, and screens from local Gradle source (`start`). | Build a debug APK with `gradlew.bat :app:assembleDebug :app:lintDebug` (auto-bumping `versionCode`), replay scenarios, and measure performance. |
-| **Website (static or framework)** | Crawl same-origin pages across desktop, tablet, and phone viewports (`start` / `web.crawl`) or inspect local static/Node source (`package.json` / `index.html`). | Stage static files or run `npm run build`, preview locally, replay Playwright scenarios, and measure browser performance. |
-| **Windows .NET EXE or DLL** | Recover a C# project with ILSpyCmd. SecondBuild can locate the managed DLL next to a native .NET launcher and import companion assemblies. | Build with the .NET SDK. Install the targeting pack or resolve references if MSBuild reports them missing. |
-| **Native Windows PE** | Use REA for a PE report. With Ghidra configured, supply a function name or address for pseudocode. | Reference material only. |
+| **Standalone Android APK** | Full feature review (`apk-features.md/.json`), JADX `reference/`, editable Apktool `editable/`. | Repack with Apktool, zipalign, sign, and verify test APK. |
+| **Android Split / Partial APK** | Partial manifest/code review labeling missing coverage. | Standalone APK required for rebuild. |
+| **Android Gradle Project** | Inspect `applicationId`, `versionCode`/`versionName`, activities, README, and seed `screens.json` (`start`). | `gradlew.bat :app:assembleDebug :app:lintDebug` (transactional `versionCode` bump), emulator/device scenario replay, compare, perf, release. |
+| **Website (Static or Framework)** | Same-origin Playwright crawl across desktop (1440), tablet (834), and phone (390) with CSS design tokens, DOM outline, and `robots.txt` compliance. | Stage static files or run `npm run build`, local `preview()`, Playwright scenario replay, visual diff, Navigation Timing + LCP. |
+| **Windows .NET EXE or DLL** | Decompile C# project with ILSpyCmd and import companion assemblies. | Build with `.NET` SDK (`Release`). |
+| **Native Windows PE** | REA PE resources report + optional Ghidra pseudocode. | Reference material only. |
 
-Some recovered projects need manual repairs. Bundled .NET single-file executables and NativeAOT apps are outside the rebuild workflow. A test APK can update an installation signed with the same key. Use a clean test device if the original package uses a different signer.
+---
 
 ## Codex and Claude Code
 
-Install the shared skill from PowerShell.
+Install or refresh the shared agent skill from PowerShell:
 
 ```powershell
 .\Install-Skill.ps1
 ```
 
-Start a new local session and use `$secondbuild` in Codex or `/secondbuild` in Claude Code. Give the skill an APK, an owned Android or web source folder, or a reference such as an app name, Google Play listing, or website. For an APK rebuild, the skill presents the feature review before editing. For a source project, it collects requirements and presents the Full View specification for approval.
-
-The **SecondBuild Progress** window shows the agent’s reported steps and live tool output. Open the report, workspace, or latest build directly. Use **Watch agent run** to reopen a local journal after closing the window.
-
-See the [skill instructions](skills/secondbuild/SKILL.md) for how the agent chooses an intake path, records user decisions, and reports verification evidence.
+Start a new session and invoke **`$secondbuild`** in Codex or **`/secondbuild`** in Claude Code. The skill automatically uses the local CLI, opens the animated **SecondBuild Progress** window for live tool output and comparison links, interviews you to build an approved Full View, and waits for your sign-off before editing or building.
 
 <details>
 <summary>Skill installation options</summary>
 
-- `-Client Codex` or `-Client Claude` installs for one client.
-- `-Project C:\path\to\project` installs for a specific project.
-- `-Update` refreshes an existing SecondBuild skill from the same checkout.
+- `-Client Codex` or `-Client Claude` installs for one client only.
+- `-Project C:\path\to\project` installs inside a specific project folder.
+- `-Update` refreshes existing installations from this checkout.
 
 </details>
 
-## Tool setup
+---
 
-Set paths in the environment or in a `tools.local.json` object beside `app.py`. Environment variables take precedence. The settings file holds machine-specific paths.
+## Command Line
 
-| Workflow | Tools and path settings |
-| --- | --- |
-| **Android** | JDK 17 via `JAVA_HOME`. Use Android SDK Build Tools 36.0.0 via `ANDROID_HOME` for the SDK root or `ARB_ANDROID_BUILD_TOOLS` for the version folder. Set `ARB_APKTOOL_JAR` to [Apktool 3.0.3](https://github.com/iBotPeaches/Apktool/releases/tag/v3.0.3) and `ARB_JADX_JAR` to `lib/jadx-1.5.7-all.jar` from [JADX 1.5.7](https://github.com/skylot/jadx/releases/tag/v1.5.7). For Gradle builds, scenario replay, and emulator checks, ensure Android SDK `platform-tools` (`adb`), `emulator`, and `cmdline-tools` (`avdmanager`) are available under `ANDROID_HOME` (or on `PATH`). |
-| **Visual comparison** | Pillow (`>=11`) is installed via `requirements.txt` for screenshot diffing, side-by-side images, and baseline promotion (`compare` / `baseline approve`). |
-| **Web (optional)** | Install [Playwright for Python](https://playwright.dev/python/docs/library) in the interpreter that runs SecondBuild. Run `python -m pip install playwright`, then `python -m playwright install chromium`. SecondBuild uses it for live crawling, browser replay, and performance metrics. Static web staging, local serving, and `verify.py web` work without Playwright. |
-| **.NET** | [.NET SDK 10.0.404](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) and [ILSpyCmd 11.2.0.10050](https://www.nuget.org/packages/ilspycmd/11.2.0.10050) were tested. Install with `dotnet tool install --global ilspycmd --version 11.2.0.10050`. Set `ARB_DOTNET` or `ARB_ILSPYCMD` for non-default paths. ILSpyCmd accepts its executable or .NET tool shim. |
-| **Native (optional)** | [REA](https://github.com/morluto/rea) supplies PE resource inspection and documents provider setup for optional read-only pseudocode. SecondBuild tested `rea-agents@6.7.0` with Node 24.14.1. Install with `npm install --prefix C:\tools\secondbuild-rea rea-agents@6.7.0` and set `ARB_REA_CLI` to `C:\tools\secondbuild-rea\node_modules\rea-agents\scripts\rea.mjs`. |
+Every command outputs **one JSON object on stdout** and **UTF-8 logs on stderr**.
 
-The skill selects tools by task. It uses REA for native PE evidence, Playwright for browser evidence, the Android emulator and ADB for Android replay, and Pillow for screenshot comparison. It can use an installed specialist skill when extra evidence is needed. Use `python secondbuild.py doctor --workflow rea` or `--workflow web` to check local discovery. A browser run confirms Chromium can launch.
+### Reference-to-Working-App Loop
 
-SecondBuild calls the REA CLI for native inspection. To expose REA directly to the agent as well, use the setup instructions in the [official REA repository](https://github.com/morluto/rea#quick-start).
+```powershell
+# 1. Start from an app name, Play URL, APK, local folder, or website URL
+python secondbuild.py start "StarNote" --output "$env:USERPROFILE\SecondBuild Workspaces" --role reference
+python secondbuild.py start "D:\Skills\StarNote" --project "<workspace>" --role mine --offline
 
-<details>
-<summary>Example local Android configuration</summary>
+# 2. Project memory, scoped preferences, references, requirements & interview
+python secondbuild.py pref add "<workspace>" "Weekly planners start Saturday" --scope "screen:Planner"
+python secondbuild.py ref add "<workspace>" "C:\shots\notes-target.png" --screen Notes --role target --device tablet --orientation landscape
+python secondbuild.py req add "<workspace>" --screen Notes --given "Continuous vertical" --when "drag half a page and release" --then "both pages stay visible"
+python secondbuild.py interview next "<workspace>"
+python secondbuild.py interview answer "<workspace>" purpose "Personal tablet notebook"
 
-Use absolute paths on your machine. The settings file is ignored by Git.
+# 3. Generate & approve Full View (unlocks build gate)
+python secondbuild.py fullview write "<workspace>"
+python secondbuild.py fullview approve "<workspace>"
 
-```json
-{
-  "JAVA_HOME": "C:/tools/jdk-17",
-  "ANDROID_HOME": "C:/Android/Sdk",
-  "ARB_APKTOOL_JAR": "C:/tools/apktool_3.0.3.jar",
-  "ARB_JADX_JAR": "C:/tools/jadx/lib/jadx-1.5.7-all.jar"
-}
+# 4. Tablet emulator, build, run, compare, perf & release
+python secondbuild.py emulator create-tablet
+python secondbuild.py emulator boot
+python secondbuild.py device list
+python secondbuild.py build "<workspace>"
+python secondbuild.py run "<workspace>" --matrix --offline
+python secondbuild.py compare "<workspace>"
+python secondbuild.py baseline approve "<workspace>" --screen Notes
+python secondbuild.py parity "<workspace>"
+python secondbuild.py perf "<workspace>" --scenario stroke
+python secondbuild.py sample generate "<workspace>" --kind epub --size-kb 2048
+python secondbuild.py release "<workspace>"
 ```
 
-</details>
-
-## Reference to working app workflow
-
-Use the workspace path returned in the CLI's JSON result for `<ws>` in subsequent commands.
-
-| What you have | Intake command |
-| --- | --- |
-| An authorized APK to edit and rebuild | `python secondbuild.py inspect "<apk>" --output "<parent>"` |
-| An owned Gradle or web source folder | `python secondbuild.py start "<source folder>" --role mine --output "<parent>"` |
-| An app name, Play listing, APK, folder, or website to use as a reference | `python secondbuild.py start "<reference>" --role reference --output "<parent>"` |
-
-Add `--project "<ws>"` to a `start` command to attach evidence or link source to an existing project. A reference workspace needs a linked source folder before it can build.
-
-1. **Collect requirements.** Read `project/discovery.md`. Run `python secondbuild.py interview next "<ws>"` and save answers with `python secondbuild.py interview answer "<ws>" "<question-id>" "<answer>"`.
-2. **Review Full View.** Run `python secondbuild.py fullview write "<ws>"`, review the specification, then record approval with `python secondbuild.py fullview approve "<ws>"`.
-3. **Build and replay.** Save a JSON scenario in `project/scenarios/`. Run `python secondbuild.py build "<ws>"`, then `python secondbuild.py run "<ws>" --scenario "<name>"`. Add `--matrix` to replay across available Android device profiles or desktop, tablet, and phone browser viewports. Resolve failed runs before marking a release verified.
-4. **Record evidence.** Use `compare`, `perf`, `parity`, and `release` to record screenshots, timing, feature coverage, and the release summary. Keep emulator, physical-device, and browser results labeled.
-
-### Workflow commands
-
-- `start`: Initialize workspace from app name, link, APK, folder, or URL.
-- `interview next` / `interview answer`: Interactive requirements gathering.
-- `fullview write` / `fullview approve`: Generate and approve Full View specification.
-- `device list`: List connected ADB devices.
-- `emulator list` / `emulator boot` / `emulator create-tablet`: Manage Android AVDs.
-- `run`: Replay Android or browser scenarios against a build and inspect the JSON result.
-- `compare`: Compare build screenshots against references and baselines.
-- `parity`: Track reference feature coverage in `project/parity.md`.
-- `baseline approve`: Approve a build screenshot as a visual baseline.
-- `perf`: Measure startup, frame, and memory metrics.
-- `sample generate`: Generate heavy test samples (EPUB / notebook).
-- `release`: Write release summaries.
-- `verify.py web` and `verify.py android-project`: Additional verification scripts.
-
-### Workflow changes in the preview
-
-- Full View approval expires when the approved specification, scope, or linked source changes.
-- A failed replay returns a nonzero status and keeps its JSON diagnostics.
-- Visual baselines are scoped to a device or viewport. Use `baseline approve --profile` when several profiles match.
-- Web builds keep deployable files in `builds/build-NNNN/site/`. QA output sits alongside that directory, so the artifact hash stays stable as evidence is added.
-
-## Command line
+### APK, .NET & Progress CLI
 
 ```powershell
 python secondbuild.py inspect "C:\apps\sample.apk" --output "C:\Workspaces" --public-lookup
 python secondbuild.py inspect "C:\apps\Sample.exe" --output "C:\Workspaces" --companions "C:\apps\lib"
 python secondbuild.py build "C:\Workspaces\the-created-workspace"
-```
-
-### Project memory and emulators
-
-```powershell
-python secondbuild.py emulator create-tablet
-python secondbuild.py project new --name "Notebook" --output "C:\Workspaces" --source "C:\apps\Notebook"
-python secondbuild.py pref add "<workspace>" "Weekly planners start Saturday" --scope "screen:Planner"
-python secondbuild.py pref list "<workspace>" --screen Notes --device tablet --target android
-python secondbuild.py ref add "<workspace>" "C:\shots\notes-target.png" --screen Notes --role target --device tablet --orientation landscape
-python secondbuild.py req add "<workspace>" --screen Notes --given "Continuous vertical" --when "drag half a page and release" --then "both pages stay visible" --device emulator --scenario "vertical-scroll"
+python secondbuild.py progress start --title "Review app"
 python secondbuild.py project status "<workspace>"
+python secondbuild.py doctor
 ```
 
-Project memory lives in the workspace's `project` folder: scoped preferences, references, requirements, the screen map and an append-only decision log.
+---
 
-The CLI writes JSON results to stdout and UTF-8 logs to stderr. Use `doctor --workflow apk-inspect` to check one workflow and get a nonzero exit code when a prerequisite is missing. Doctor checks paths and Python module availability. The sample checks verify tool execution. APK inspection returns `feature_report` and `feature_data`. For live progress, run `python secondbuild.py progress start --title "Review app"` and pass `--progress "<journal>"` to `inspect` or `build`. Run `python secondbuild.py progress --help` for notes, completion, and reopening.
+## Tool Setup
 
-## Verification
+Set paths in environment variables or in a gitignored `tools.local.json` file beside `app.py` (environment variables take precedence):
 
-Run the automated test suite and the local toolchain checks relevant to your workflow.
+| Workflow | Tools & Settings |
+| --- | --- |
+| **Android (APK, Gradle, Emulator)** | JDK 17 (`JAVA_HOME`), Android SDK (`ANDROID_HOME` with `build-tools`, `platform-tools/adb.exe`, `emulator`, `cmdline-tools`), `ARB_APKTOOL_JAR` ([Apktool 3.0.3](https://github.com/iBotPeaches/Apktool/releases/tag/v3.0.3)), `ARB_JADX_JAR` ([JADX 1.5.7](https://github.com/skylot/jadx/releases/tag/v1.5.7)). Optional `ARB_AVD_DIR` to store large AVD data on another drive (e.g., `D:`). |
+| **Visual Comparison** | `Pillow>=11` (installed via `requirements.txt`) for `compare` and `baseline approve`. |
+| **Web (Optional Browser)** | `playwright` + Chromium (`pip install playwright && playwright install chromium`) for `web.crawl`, Playwright scenario replay, and browser `perf`. Static staging and `verify.py web` work without Playwright. |
+| **.NET** | [.NET SDK 10](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) (`ARB_DOTNET`) and `ilspycmd` (`ARB_ILSPYCMD`). |
+| **Native PE (Optional)** | `rea-agents` (`ARB_REA_CLI`) and optional Ghidra provider. |
+
+<details>
+<summary>Example <code>tools.local.json</code></summary>
+
+```json
+{
+  "JAVA_HOME": "C:/tools/jdk-17",
+  "ANDROID_HOME": "C:/Android/Sdk",
+  "ARB_APKTOOL_JAR": "C:/tools/apktool-3.0.3.jar",
+  "ARB_JADX_JAR": "C:/tools/jadx-1.5.7-all.jar",
+  "ARB_AVD_DIR": "D:/SecondBuild/.avd"
+}
+```
+
+</details>
+
+---
+
+## Verification & Documentation
+
+Run the unit & CLI test suite or targeted end-to-end sample checks:
 
 ```powershell
 python -m unittest discover -s tests -t .
-python verify.py android --android-jar "C:\Android\Sdk\platforms\android-36\android.jar" --adb "C:\Android\Sdk\platform-tools\adb.exe" --serial emulator-5554
-python verify.py dotnet
-python verify.py native
 python verify.py web
 python verify.py android-project
+python verify.py dotnet
+python verify.py native
+python verify.py android --android-jar "C:\Android\Sdk\platforms\android-36\android.jar" --adb "C:\Android\Sdk\platform-tools\adb.exe" --serial emulator-5554
 ```
 
-Start the emulator before running the Android check and substitute its serial. `verify.py android` exercises APK review, rebuilding, signing, and launch on an emulator. `verify.py web` checks static staging, serving, and release output. `verify.py android-project` checks Gradle classification, inspection, and `versionCode` bumping. The .NET and native checks use generated Windows fixtures.
-
-The workbench preview passed 192 automated tests, a live Android emulator rebuild, and Chromium replay at desktop, tablet, and phone sizes. The desktop checks covered keyboard file selection, settings focus, and the 900 × 590 window layout.
+See the full architecture and verification report in [docs/superpowers/reports/2026-12-01-secondbuild-full-report.md](docs/superpowers/reports/2026-12-01-secondbuild-full-report.md).
